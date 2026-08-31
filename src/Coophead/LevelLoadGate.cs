@@ -1,6 +1,7 @@
 using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
+using Coophead.Transport;
 
 namespace Coophead
 {
@@ -47,7 +48,8 @@ namespace Coophead
         public static void BeginTransition(string sceneName, int requestedLevelId,
             uint requestedTransitionId)
         {
-            if (!RemoteInputLab.Enabled || !IsCoordinatedScene(sceneName) ||
+            if (!RemoteInputLab.Enabled ||
+                !SupportsCoordinatedScene(sceneName) ||
                 requestedTransitionId == 0)
             {
                 Reset();
@@ -284,11 +286,9 @@ namespace Coophead
                 RemoteInputLab.SetLevelGatePause(false);
         }
 
-        private static bool IsCoordinatedScene(string sceneName)
+        internal static bool SupportsCoordinatedScene(string sceneName)
         {
-            return !string.IsNullOrEmpty(sceneName) &&
-                (sceneName.StartsWith("scene_level_") ||
-                sceneName.StartsWith("scene_map_"));
+            return SceneTransitionPolicy.SupportsCoordinatedScene(sceneName);
         }
     }
 

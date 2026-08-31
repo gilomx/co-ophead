@@ -1,15 +1,32 @@
-# Prueba 0.12.10: loadout, controles, desconexión, mapa y revive
+# Prueba 0.12.11: final de jefe, mapa, equipamiento y revive
 
 **Estado:** pendiente de prueba manual en dos equipos.
 
 Usar en ambos extremos exactamente:
 
-- `releases/Coophead-0.12.10-Windows-x64-PRUEBA-NORMAL.zip`
+- `releases/Coophead-0.12.11-Windows-x64-PRUEBA-NORMAL.zip`
 - `RunInBackground = false`
 - `BlockLocalInputWhenUnfocused = false`
 
-No mezclar esta versión con una anterior: el protocolo 13 rechazará la conexión para
-evitar una sala que parezca unida pero no intercambie input.
+No mezclar esta versión con una anterior: el token de `0.12.11` rechazará la conexión
+para evitar una sala que parezca unida pero use reglas de sincronización diferentes.
+
+## Regresiones específicas de 0.12.11
+
+1. Completar Goopy con ambos jugadores vivos. Host e invitado deben cargar
+   `scene_win`, mostrar la calificación y volver al mismo mapa.
+2. Repetir dejando a Player One muerto y reviviéndolo cerca del KO. Al comenzar el
+   final ya no puede reaparecer suspendido ni aceptar movimiento; ambos equipos deben
+   avanzar al resultado una sola vez.
+3. En el mapa, caminar en círculos y cambiar de dirección con Player Two. En el
+   invitado la respuesta debe sentirse inmediata, sin patinar detrás del host. Al
+   soltar el control puede existir una corrección pequeña, nunca rebobinar una ruta.
+4. Abrir equipamiento desde el invitado. La pantalla debe aparecer en ambas PCs,
+   responder a sus controles y cerrar sin esperar indefinidamente a la otra tarjeta.
+5. Frente a una entrada de nivel, el invitado debe ver su binding local. El host debe
+   ver el binding si existe o el respaldo `P2`; el globo nunca debe quedar vacío.
+6. Guardar ambos logs. En el invitado debe aparecer `scene_win` cargada y no debe
+   aparecer `No se observó la generación de escena indicada por el host`.
 
 ## Prueba específica del caso 5/3
 
@@ -41,11 +58,11 @@ también dependen de progreso o inventario, no sólo del ID equipado.
 2. Usar en el invitado una configuración de teclado o mando distinta a la del host.
    Cada tecla debe ejecutar una sola acción; no debe aparecer caminar agachado por
    combinar Player One, Player Two o teclas fijas.
-3. Acercar al invitado a una interacción del mapa. El globo debe incluir la tecla o
-   botón configurado localmente, no quedar vacío.
-4. Separar a ambos jugadores en el mapa y caminar al mismo tiempo. En el invitado no
-   debe haber regresos a posiciones anteriores ni rutas transitables sólo por unos
-   segundos. Ambos actores deben moverse de forma continua desde el estado del host.
+3. Acercar al invitado a una interacción del mapa. En el invitado, el globo debe usar
+   su tecla o botón local. En el host puede usar el respaldo `P2`, pero no quedar vacío.
+4. Separar a ambos jugadores en el mapa y caminar al mismo tiempo. Player Two debe
+   responder localmente y reconciliarse con el host al quedar neutral, sin regresos a
+   posiciones anteriores ni rutas transitables sólo por unos segundos.
 5. Con Player Two, confirmar Goopy. Sólo el host debe abrir y resolver el menú de
    dificultad; el invitado espera la orden autoritativa y ambos cargan el mismo nivel.
    El menú ya no debe alternarse entre una ventana y la otra.

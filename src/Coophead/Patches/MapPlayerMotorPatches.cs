@@ -18,6 +18,14 @@ namespace Coophead.Patches
         {
             if (!RemoteInputLab.ClientMapIsHostAuthoritative || motor == null)
                 return false;
+
+            // Player Two pertenece al invitado. Dejar que su motor nativo responda
+            // de inmediato evita sumar un viaje cliente -> host -> cliente a cada
+            // paso; RemoteInputLab lo reconcilia después con el snapshot del host.
+            var player = motor.player;
+            if (player != null && player.id == PlayerId.PlayerTwo)
+                return false;
+
             if (VelocityField != null)
                 VelocityField.SetValue(motor, Vector2.zero);
             var body = motor.GetComponent<Rigidbody2D>();

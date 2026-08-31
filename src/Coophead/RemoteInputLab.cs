@@ -9,7 +9,7 @@ namespace Coophead
     internal static class RemoteInputLab
     {
         private const uint SimulatedLatencyFrames = 3;
-        private const uint ModVersionToken = 0x001210;
+        private const uint ModVersionToken = 0x001211;
         // AirGPU/RDP puede entregar frames en ráfagas al cambiar de ventana.
         // Un hold de 1.25 s pausaba la partida varias veces por un microcorte.
         private const float PeerStallSeconds = 3f;
@@ -32,6 +32,10 @@ namespace Coophead
         private const InputButtons FixedGameplayButtons = InputButtons.Jump |
             InputButtons.Shoot | InputButtons.Super | InputButtons.SwitchWeapon |
             InputButtons.Lock | InputButtons.Dash;
+        private const InputButtons ClientMapEquipUiButtons =
+            InputButtons.Accept | InputButtons.Cancel | InputButtons.EquipMenu |
+            InputButtons.Swap | InputButtons.MenuUp | InputButtons.MenuLeft |
+            InputButtons.MenuDown | InputButtons.MenuRight;
 
         private static readonly System.Reflection.MethodInfo MapPlayerJoinedMethod =
             AccessTools.Method(typeof(Map), "OnPlayerJoined", new[] { typeof(PlayerId) });
@@ -259,7 +263,7 @@ namespace Coophead
             (IsHost ? hasRemoteGuestLoadout :
                 (!IsClient || hasLocalGuestLoadout));
         public static bool ClientMapIsHostAuthoritative =>
-            IsClientSession && Map.Current != null;
+            IsClientSession && transport.IsConnected && Map.Current != null;
         public static bool IsSamplingLocalInput => samplingLocalInput;
         public static bool LocalPhysicalInputBlocked =>
             blockLocalInputWhenUnfocused &&
@@ -1543,11 +1547,9 @@ namespace Coophead
 
         public static bool GetRemotePlayerOneButton(int actionId, ButtonPhase phase)
         {
-            if (!CanDriveRemotePlayerOneVisual() ||
-                ClientMapIsHostAuthoritative)
-                return false;
             var button = MapButton(actionId);
-            if (button == InputButtons.None)
+            if (!CanDriveRemotePlayerOneVisual() || button == InputButtons.None ||
+                !CanConsumeClientMapButton(button))
                 return false;
             if (phase == ButtonPhase.Pressed)
             {
@@ -1604,9 +1606,12 @@ namespace Coophead
             if (input == null || samplingLocalInput)
                 return false;
             if (ClientMapIsHostAuthoritative &&
-                (input.playerId == PlayerId.PlayerOne ||
-                    input.playerId == PlayerId.PlayerTwo))
+                input.playerId == PlayerId.PlayerOne)
+            {
+                value = GetRemotePlayerOneButton((int)button,
+                    ButtonPhase.Held);
                 return true;
+            }
             if (input.playerId == PlayerId.PlayerTwo && DrivesPlayerTwo)
             {
                 value = GetButton((int)button, ButtonPhase.Held);
@@ -1902,6 +1907,9 @@ namespace Coophead
                 !IsStableScene(sceneName, LoadSceneMode.Single))
                 return;
 
+            var coordinated =
+                LevelLoadGate.SupportsCoordinatedScene(sceneName);
+
             var levelId = -1;
             if (sceneName.StartsWith("scene_level_"))
             {
@@ -1921,9 +1929,12 @@ namespace Coophead
                 LoadMode = (byte)LoadSceneMode.Single,
                 LevelId = levelId,
                 Difficulty = difficulty,
-                Flags = SceneCommandFlags.CoordinatedTransition,
+                Flags = coordinated ?
+                    SceneCommandFlags.CoordinatedTransition :
+                    SceneCommandFlags.None,
             });
-            BeginSceneTransition(sceneName, levelId, transitionId, difficulty, true);
+            BeginSceneTransition(sceneName, levelId, transitionId, difficulty,
+                coordinated);
             CaptureAndSendContext(true);
             // El prefijo corre justo antes de que Unity pueda bloquear el hilo con
             // la carga; forzamos el primer envío en este mismo frame.
@@ -2217,19 +2228,10 @@ namespace Coophead
             }
         }
 
-        private static bool RequiresSessionContext(string sceneName)
-        {
-            return sceneName != "scene_title" && sceneName != "scene_slot_select";
-        }
-
         private static bool HasMatchingSessionContext(SceneCommand command)
         {
-            if (!RequiresSessionContext(command.SceneName))
-                return true;
-            if (!hasRemoteContext)
-                return false;
-            return !command.IsCoordinatedTransition ||
-                latestRemoteContext.LoadTransitionId == command.Sequence;
+            return SceneTransitionPolicy.HasMatchingContext(command,
+                hasRemoteContext, latestRemoteContext);
         }
 
         private static void LoadRemoteScene(SceneCommand command)
@@ -3248,6 +3250,12 @@ namespace Coophead
             if (onLevel && (!Level.Current.Started ||
                 (latestRemotePlayerState.Flags & PlayerStateFlags.GameplayStarted) == 0))
                 return;
+            if (onLevel && (Level.Current.Ending ||
+                SlimeBossSynchronizer.ClientFightEnding))
+            {
+                ResetPlayerTwoStallFallback();
+                return;
+            }
 
             if ((latestRemotePlayerState.PresentMask & 1) != 0)
             {
@@ -3267,10 +3275,19 @@ namespace Coophead
             {
                 if (Map.Current != null)
                 {
-                    // El mapa del invitado es sólo una representación. Movimiento,
-                    // colisiones e interacciones se resuelven en el host y ambos
-                    // actores se dibujan desde el buffer de snapshots en LateUpdate.
+                    // P2 responde localmente y el host continúa resolviendo las
+                    // colisiones e interacciones. Mientras hay input no se rebobina;
+                    // al soltarlo, converge suavemente al snapshot autoritativo.
+                    CorrectPlayerPosition(PlayerId.PlayerTwo,
+                        latestRemotePlayerState.PlayerTwoX,
+                        latestRemotePlayerState.PlayerTwoY, false);
                     ResetPlayerTwoStallFallback();
+                    if (!p2PredictionIsolationReported)
+                    {
+                        p2PredictionIsolationReported = true;
+                        Plugin.Log.LogInfo("[MapAuthority] P2 usa predicción local " +
+                            "con reconciliación del host.");
+                    }
                 }
                 else
                 {
@@ -3529,6 +3546,7 @@ namespace Coophead
         {
             if (!IsClientSession || !transport.IsConnected ||
                 SessionOverlayVisible || SceneTransitionActive ||
+                SlimeBossSynchronizer.ClientFightEnding ||
                 !hasRemotePlayerState ||
                 latestRemotePlayerStateScene != SceneManager.GetActiveScene().name ||
                 Time.realtimeSinceStartup - lastRemotePlayerStateRealtime > 0.5f)
@@ -3556,20 +3574,11 @@ namespace Coophead
                         Vector2.Distance(players[0].transform.position, target));
                     RenderAuthoritativeMapPlayer(players[0], target);
                 }
-                if ((to.PresentMask & 2) != 0 && players[1] != null)
-                {
-                    var target = InterpolatePlayerPosition(players[1].transform,
-                        from.PlayerTwoX, from.PlayerTwoY,
-                        to.PlayerTwoX, to.PlayerTwoY, blend);
-                    maxPlayerTwoRenderError = Mathf.Max(maxPlayerTwoRenderError,
-                        Vector2.Distance(players[1].transform.position, target));
-                    RenderAuthoritativeMapPlayer(players[1], target);
-                }
                 if (!authoritativeMapRenderReported)
                 {
                     authoritativeMapRenderReported = true;
                     Plugin.Log.LogMessage("[MapAuthority] El invitado representa " +
-                        "ambos jugadores desde la simulación del host.");
+                        "P1 desde el host y predice localmente a P2.");
                 }
                 ReportRemoteRenderTelemetry();
                 return;
@@ -3752,6 +3761,8 @@ namespace Coophead
         {
             if (Map.Current != null || Level.Current == null ||
                 !Level.Current.Started ||
+                Level.Current.Ending ||
+                SlimeBossSynchronizer.ClientFightEnding ||
                 (latestRemotePlayerState.PresentMask & 2) == 0 ||
                 (latestRemotePlayerState.DeadMask & 2) != 0)
             {
@@ -3836,7 +3847,9 @@ namespace Coophead
             if (!playerTwoHostFallbackActive || !IsClient ||
                 SessionOverlayVisible || SceneTransitionActive ||
                 !hasRemotePlayerState || Level.Current == null ||
-                !Level.Current.Started || latestRemotePlayerStateScene !=
+                !Level.Current.Started || Level.Current.Ending ||
+                SlimeBossSynchronizer.ClientFightEnding ||
+                latestRemotePlayerStateScene !=
                     SceneManager.GetActiveScene().name ||
                 Time.realtimeSinceStartup - lastRemotePlayerStateRealtime > 0.5f)
                 return;
@@ -4005,12 +4018,12 @@ namespace Coophead
 
         public static bool GetButton(int actionId, ButtonPhase phase)
         {
-            if ((IsClientSession && LocalPhysicalInputBlocked) ||
-                ClientMapIsHostAuthoritative ||
-                IsGameplayInputLocked())
-                return false;
             var button = MapButton(actionId);
-            if (button == InputButtons.None)
+            if (button == InputButtons.None ||
+                !CanConsumeClientMapButton(button))
+                return false;
+            if ((IsClientSession && LocalPhysicalInputBlocked) ||
+                IsGameplayInputLocked())
                 return false;
 
             if (phase == ButtonPhase.Pressed)
@@ -4033,6 +4046,27 @@ namespace Coophead
                 return (edges & button) != 0;
             }
             return received.HasHeld(button);
+        }
+
+        private static bool CanConsumeClientMapButton(InputButtons button)
+        {
+            if (!ClientMapIsHostAuthoritative)
+                return true;
+            if (button == InputButtons.EquipMenu)
+                return true;
+            if ((ClientMapEquipUiButtons & button) == 0)
+                return false;
+
+            try
+            {
+                return AbstractEquipUI.Current != null &&
+                    AbstractEquipUI.Current.CurrentState ==
+                        AbstractEquipUI.ActiveState.Active;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         internal static void ConsumeRemoteMapLevelInteraction()
@@ -4060,7 +4094,9 @@ namespace Coophead
         private static bool IsGameplayInputLocked()
         {
             return sessionHoldState != SessionHoldState.None || SceneTransitionActive ||
-                LevelLoadGate.IsHoldingGameplay || IsLevelIntroActive();
+                LevelLoadGate.IsHoldingGameplay || IsLevelIntroActive() ||
+                (Level.Current != null && Level.Current.Ending) ||
+                SlimeBossSynchronizer.ClientFightEnding;
         }
 
         private static bool IsLevelIntroActive()

@@ -4,9 +4,9 @@ Experimento de multijugador cooperativo nativo para **Cuphead en Windows/Steam**
 En lugar de transmitir video como Steam Remote Play, cada equipo ejecuta su propia
 copia del juego y el mod intercambia entradas y una cantidad pequeña de estado.
 
-## Descargar la prueba 0.12.10
+## Descargar la prueba 0.12.11
 
-**[Descargar Co-ophead 0.12.10 para Windows x64](https://github.com/gilomx/co-ophead/raw/refs/heads/main/releases/Coophead-0.12.10-Windows-x64-PRUEBA-NORMAL.zip)**
+**[Descargar Co-ophead 0.12.11 para Windows x64](https://github.com/gilomx/co-ophead/raw/refs/heads/main/releases/Coophead-0.12.11-Windows-x64-PRUEBA-NORMAL.zip)**
 
 Es un paquete universal: el host y el invitado instalan exactamente el mismo ZIP.
 Ya incluye BepInEx 5.4.23.4, Co-ophead y la configuración P2P; no requiere VPN,
@@ -38,8 +38,8 @@ sincronización de combate.
 
 - **Carga del mod:** BepInEx 5 para Cuphead (Unity/Mono).
 - **Intercepción:** Harmony, manteniendo intactos los archivos originales del juego.
-- **Modelo:** host autoritativo híbrido; el mapa se representa desde snapshots del
-  host y Player Two conserva predicción local durante los combates.
+- **Modelo:** host autoritativo híbrido; Player One se representa desde snapshots y
+  Player Two conserva predicción local con reconciliación tanto en mapa como combate.
 - **Transporte previsto:** Steam Networking/P2P para invitaciones y NAT traversal.
 - **Compatibilidad inicial:** dos jugadores, misma versión de Cuphead, DLC opcional
   solo después de estabilizar el juego base.
@@ -56,7 +56,7 @@ procedimiento y los resultados esperados están en
 
 ## Estado
 
-La compilación de desarrollo y el ZIP universal de prueba actuales son `0.12.10`.
+La compilación de desarrollo y el ZIP universal de prueba actuales son `0.12.11`.
 Esta versión añade **CO-OPHEAD** al primer menú con la misma tipografía y composición del frontend,
 permite copiar el código de sala, muestra el reloj de arena original durante la
 conexión y separa correctamente Player One/Player Two en el invitado. También muestra
@@ -72,18 +72,25 @@ invitado. Estos overlays no modifican los objetos del save y desaparecen al cerr
 la sesión. El lobby no habilita **EMPEZAR** hasta recibir el equipamiento del
 invitado, y cada carga coordinada espera el contexto de la misma transición.
 
-La entrada a niveles y el movimiento del mapa pertenecen ahora al host. El invitado
-envía acciones, pero representa a ambos personajes desde un buffer corto de snapshots;
-sus colisiones y su progreso local ya no pueden regresarlo varios segundos después.
+La entrada a niveles y las colisiones del mapa pertenecen al host. En el invitado,
+Player One se representa desde un buffer corto y Player Two responde inmediatamente
+al control local; al quedar neutral, converge con suavidad hacia el estado autoritativo.
 En combate, Player One remoto usa el mismo buffer para evitar teletransportes y Player
 Two conserva predicción local. Las solicitudes EX/Super se conservan hasta que el host
 pueda procesarlas.
 
 La entrada física del invitado se lee sólo desde su perfil local de Player One y se
 convierte a acciones semánticas antes de enviarse. Ya no se suman Player One, Player
-Two y teclas fijas. Los globos de interacción muestran el binding real del invitado.
-La revive de Goopy sigue el `PlayerDeathEffect` nativo una sola vez, por lo que el
-fantasma puede terminar su animación y destruirse correctamente.
+Two y teclas fijas. Los globos muestran el binding real en el invitado y un indicador
+`P2` en el host cuando no existe un binding físico local. La revive de Goopy sigue el
+`PlayerDeathEffect` nativo una sola vez, por lo que el fantasma puede terminar su
+animación y destruirse correctamente.
+
+`0.12.11` corrige además el bloqueo que impedía al invitado cargar `scene_win`: la
+pantalla de resultados ya no espera un ReadyGate exclusivo de mapas y niveles. Tras
+el KO autoritativo también se bloquean revives, posiciones y acciones tardías. En el
+mapa, el invitado puede abrir y ver su equipamiento con sus propios controles; ambas
+copias siguen usando los loadouts temporales de la sesión.
 
 Una salida voluntaria envía una despedida explícita: el host quita a Player Two,
 reanuda el juego inmediatamente y muestra un aviso. **Remover Player Two** cierra la
@@ -106,7 +113,7 @@ progreso local mientras está conectado: Co-ophead bloquea las rutas nativas de 
 y restaura al salir una copia en memoria de cada slot prestado. Cuphead asigna
 automáticamente al segundo jugador el personaje opuesto al primero, evitando personajes
 duplicados.
-Como todavía no existe un selector de save para el invitado, `0.12.10` toma el
+Como todavía no existe un selector de save para el invitado, `0.12.11` toma el
 loadout de Player One del slot local que Cuphead tenga activo al pulsar **UNIRSE**
 (normalmente el primer slot) y lo presta temporalmente a Player Two. El catálogo,
 las victorias y el mapa continúan siendo los del save autoritativo del host.
@@ -127,12 +134,12 @@ En esta máquina Cuphead está en
 `Directory.Build.props` y editarla.
 
 Para probar manualmente, copia `src/Coophead/bin/Debug/net35/Coophead.dll` a
-`Cuphead/BepInEx/plugins/Coophead/`, inicia el juego y busca `Co-ophead 0.12.10
+`Cuphead/BepInEx/plugins/Coophead/`, inicia el juego y busca `Co-ophead 0.12.11
 cargado` en `BepInEx/LogOutput.log`.
 
 ### Remote Input Lab
 
-La versión de desarrollo `0.12.10` puede crear y controlar localmente a Player Two sin un segundo
+La versión de desarrollo `0.12.11` puede crear y controlar localmente a Player Two sin un segundo
 mando. Pulsa `F8` desde el título y después entra normalmente a una partida guardada.
 Cuphead creará a ambos jugadores al cargar el mapa:
 

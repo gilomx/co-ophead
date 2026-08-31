@@ -88,6 +88,7 @@ namespace Coophead
         private static byte lastLoggedActors = byte.MaxValue;
         private static bool firstSnapshotLogged;
         private static bool defeatLogged;
+        private static bool authoritativeDefeatConfirmed;
         private static bool authorityArmed;
         private static byte playerHealthBaselineMask;
         private static byte authoritativeDeathAppliedMask;
@@ -113,6 +114,17 @@ namespace Coophead
         internal static bool ApplyingAuthoritativeBossEvent =>
             applyingAuthoritativeBossEvent;
 
+        internal static bool ClientFightEnding
+        {
+            get
+            {
+                var level = Level.Current;
+                return RemoteInputLab.IsClientSession &&
+                    level is SlimeLevel &&
+                    (authoritativeDefeatConfirmed || level.Ending);
+            }
+        }
+
         internal static bool ShouldSuppressLocalPlayerDamage
         {
             get
@@ -135,6 +147,7 @@ namespace Coophead
             lastLoggedActors = byte.MaxValue;
             firstSnapshotLogged = false;
             defeatLogged = false;
+            authoritativeDefeatConfirmed = false;
             authorityArmed = false;
             playerHealthBaselineMask = 0;
             authoritativeDeathAppliedMask = 0;
@@ -291,6 +304,7 @@ namespace Coophead
                 if (!defeatLogged &&
                     (state.Flags & BossStateFlags.Defeated) != 0)
                 {
+                    authoritativeDefeatConfirmed = true;
                     defeatLogged = true;
                     Plugin.Log.LogMessage("[BossSync] Goopy: KO confirmado " +
                         "por el host.");
@@ -357,6 +371,11 @@ namespace Coophead
                 authoritativeDeathAppliedMask = 0;
                 playerOneLifeState = AuthoritativePlayerLifeState.Unknown;
                 playerTwoLifeState = AuthoritativePlayerLifeState.Unknown;
+                playerTwoImpactReconciliationActive = false;
+                return;
+            }
+            if (ClientFightEnding)
+            {
                 playerTwoImpactReconciliationActive = false;
                 return;
             }

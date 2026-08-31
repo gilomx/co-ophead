@@ -98,6 +98,83 @@ Assert(!InputFramePacketCodec.TryDecode(
 encoded[4]++;
 Assert(!InputFramePacketCodec.TryDecode(encoded, out _), "El codec aceptó otro protocolo.");
 
+// Contrato entre el comando fiable de escena y el contexto de sesión. Las cargas
+// de mapa/nivel usan ReadyGate y, por tanto, exigen el mismo identificador en
+// SceneCommand.Sequence y SessionContext.LoadTransitionId. scene_win no tiene
+// ReadyGate: conserva Sequence para fiabilidad/orden, pero debe poder avanzar con
+// LoadTransitionId=0 en cuanto exista un contexto autoritativo.
+Assert(SceneTransitionPolicy.SupportsCoordinatedScene("scene_map_world_1") &&
+    SceneTransitionPolicy.SupportsCoordinatedScene("scene_level_slime") &&
+    !SceneTransitionPolicy.SupportsCoordinatedScene("scene_win"),
+    "La política volvió a clasificar scene_win como carga coordinada.");
+
+var coordinatedMapCommand = new SceneCommand
+{
+    Sequence = 77,
+    SceneName = "scene_map_world_1",
+    LoadMode = 0,
+    LevelId = -1,
+    Difficulty = 1,
+    Flags = SceneCommandFlags.CoordinatedTransition,
+};
+Assert(LanScenePacketCodec.TryDecode(
+        LanScenePacketCodec.Encode(coordinatedMapCommand),
+        out var decodedCoordinatedMapCommand) &&
+    decodedCoordinatedMapCommand.Sequence == 77 &&
+    decodedCoordinatedMapCommand.IsCoordinatedTransition,
+    "El codec perdió la coordinación de una carga de mapa.");
+
+var staleMapContext = new SessionContext
+{
+    Sequence = 10,
+    CurrentMap = 3,
+    CurrentLevel = -1,
+    LoadTransitionId = 0,
+};
+Assert(LanSessionContextPacketCodec.TryDecode(
+        LanSessionContextPacketCodec.Encode(staleMapContext),
+        out var decodedStaleMapContext),
+    "El codec rechazó el contexto anterior a una carga coordinada.");
+Assert(!SceneTransitionPolicy.HasMatchingContext(decodedCoordinatedMapCommand, true,
+        decodedStaleMapContext),
+    "Una carga coordinada aceptó un contexto sin su transición.");
+
+var matchingMapContext = staleMapContext;
+matchingMapContext.Sequence = 11;
+matchingMapContext.LoadTransitionId = coordinatedMapCommand.Sequence;
+Assert(LanSessionContextPacketCodec.TryDecode(
+        LanSessionContextPacketCodec.Encode(matchingMapContext),
+        out var decodedMatchingMapContext) &&
+    SceneTransitionPolicy.HasMatchingContext(decodedCoordinatedMapCommand, true,
+        decodedMatchingMapContext),
+    "Una carga coordinada no aceptó el contexto de su misma transición.");
+
+var winCommand = new SceneCommand
+{
+    Sequence = 78,
+    SceneName = "scene_win",
+    LoadMode = 0,
+    LevelId = -1,
+    Difficulty = 1,
+    Flags = SceneCommandFlags.None,
+};
+Assert(LanScenePacketCodec.TryDecode(LanScenePacketCodec.Encode(winCommand),
+        out var decodedWinCommand) &&
+    decodedWinCommand.Sequence == 78 &&
+    !decodedWinCommand.IsCoordinatedTransition,
+    "scene_win se convirtió en una carga coordinada con ReadyGate.");
+
+var winContext = staleMapContext;
+winContext.Sequence = 12;
+Assert(LanSessionContextPacketCodec.TryDecode(
+        LanSessionContextPacketCodec.Encode(winContext),
+        out var decodedWinContext) &&
+    decodedWinContext.LoadTransitionId == 0 &&
+    SceneTransitionPolicy.HasMatchingContext(decodedWinCommand, true, decodedWinContext),
+    "scene_win quedó esperando un LoadTransitionId que el host no anuncia.");
+Assert(!SceneTransitionPolicy.HasMatchingContext(decodedWinCommand, false, default),
+    "scene_win avanzó sin recibir ningún contexto autoritativo.");
+
 var goodbyePacket = LanControlPacketCodec.Encode(
     LanControlPacketCodec.Goodbye,
     (uint)TransportDisconnectReason.RemovePlayer);
@@ -419,7 +496,7 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
         ResumeSeconds = 3,
         CurrentMap = 6,
         CurrentLevel = 42,
-        LoadTransitionId = 77,
+        LoadTransitionId = sentSceneSequence,
         GuestLoadoutRevision = 7,
         PlayerOneLoadout = new PlayerLoadoutSnapshot
         {
@@ -448,12 +525,14 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
         receivedContext.LevelGateReleased &&
         receivedContext.ResumeSeconds == 3 &&
         receivedContext.CurrentMap == 6 && receivedContext.CurrentLevel == 42 &&
-        receivedContext.LoadTransitionId == 77 &&
+        receivedContext.LoadTransitionId == sentSceneSequence &&
         receivedContext.GuestLoadoutRevision == 7 &&
         receivedContext.PlayerOneLoadout.PrimaryWeapon == 1456773649 &&
         receivedContext.PlayerOneLoadout.Charm == 1461001046 &&
         receivedContext.PlayerTwoLoadout.SameAs(sentGuestLoadout),
         "El transporte alteró el contexto de sesión.");
+    Assert(SceneTransitionPolicy.HasMatchingContext(receivedScene, true, receivedContext),
+        "UDP separó el comando coordinado del contexto de su transición.");
     Assert(receivedContext.Sequence != 0, "El contexto llegó sin secuencia.");
 
     var encodedContext = LanSessionContextPacketCodec.Encode(receivedContext);

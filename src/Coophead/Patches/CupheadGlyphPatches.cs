@@ -2,6 +2,29 @@ using HarmonyLib;
 
 namespace Coophead.Patches
 {
+    [HarmonyPatch(typeof(CupheadInput), "InputDisplayForButton", new[]
+    {
+        typeof(CupheadButton), typeof(int)
+    })]
+    internal static class CupheadInputRemoteGlyphFallbackPatch
+    {
+        private const string RemotePlayerPrompt = "P2";
+
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(int rewiredPlayerId,
+            ref Localization.Translation __result)
+        {
+            if (!RemoteInputLab.IsHostSession || !RemoteInputLab.IsConnected ||
+                rewiredPlayerId != (int)PlayerId.PlayerTwo ||
+                !string.IsNullOrEmpty(__result.text))
+                return;
+
+            // El host no tiene el mapa físico del control remoto. P2 identifica
+            // la interacción sin afirmar qué tecla o botón usa el invitado.
+            __result.text = RemotePlayerPrompt;
+        }
+    }
+
     [HarmonyPatch(typeof(CupheadGlyph), "Init")]
     internal static class CupheadGlyphClientBindingPatch
     {
