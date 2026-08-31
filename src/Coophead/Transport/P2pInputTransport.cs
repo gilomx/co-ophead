@@ -210,6 +210,8 @@ namespace Coophead.Transport
         public bool TryReceiveScene(out SceneCommand value) { if (udp != null) return udp.TryReceiveScene(out value); value = default(SceneCommand); return false; }
         public void SendContext(SessionContext value) { if (udp != null) udp.SendContext(value); }
         public bool TryReceiveContext(out SessionContext value) { if (udp != null) return udp.TryReceiveContext(out value); value = default(SessionContext); return false; }
+        public uint SendUiState(UiStateSnapshot value) { return udp == null ? 0 : udp.SendUiState(value); }
+        public bool TryReceiveUiState(out UiStateSnapshot value) { if (udp != null) return udp.TryReceiveUiState(out value); value = default(UiStateSnapshot); return false; }
         public void SendPlayerState(PlayerStateSnapshot value) { if (udp != null) udp.SendPlayerState(value); }
         public bool TryReceivePlayerState(out PlayerStateSnapshot value) { if (udp != null) return udp.TryReceivePlayerState(out value); value = default(PlayerStateSnapshot); return false; }
         public void SendBossState(BossStateSnapshot value) { if (udp != null) udp.SendBossState(value); }

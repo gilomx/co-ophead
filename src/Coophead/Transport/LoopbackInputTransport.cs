@@ -10,6 +10,9 @@ namespace Coophead.Transport
         private readonly Queue<PlayerStateSnapshot> playerStates = new Queue<PlayerStateSnapshot>();
         private readonly Queue<BossStateSnapshot> bossStates = new Queue<BossStateSnapshot>();
         private uint nextSceneSequence = 1;
+        private uint nextUiStateSequence = 1;
+        private UiStateSnapshot uiState;
+        private bool hasUiState;
         private bool isConnected = true;
 
         public LoopbackInputTransport(uint latencyFrames)
@@ -41,6 +44,8 @@ namespace Coophead.Transport
             contexts.Clear();
             playerStates.Clear();
             bossStates.Clear();
+            uiState = default(UiStateSnapshot);
+            hasUiState = false;
         }
 
         public void Dispose()
@@ -50,6 +55,8 @@ namespace Coophead.Transport
             contexts.Clear();
             playerStates.Clear();
             bossStates.Clear();
+            uiState = default(UiStateSnapshot);
+            hasUiState = false;
         }
 
         public void RequestDisconnect(TransportDisconnectReason reason)
@@ -106,6 +113,29 @@ namespace Coophead.Transport
                 return false;
             }
             context = contexts.Dequeue();
+            return true;
+        }
+
+        public uint SendUiState(UiStateSnapshot state)
+        {
+            state.Sequence = UiStateSequence.Assign(
+                ref nextUiStateSequence, state.Sequence);
+            LanUiStatePacketCodec.Encode(state);
+            uiState = state;
+            hasUiState = true;
+            return state.Sequence;
+        }
+
+        public bool TryReceiveUiState(out UiStateSnapshot state)
+        {
+            if (!hasUiState)
+            {
+                state = default(UiStateSnapshot);
+                return false;
+            }
+            state = uiState;
+            uiState = default(UiStateSnapshot);
+            hasUiState = false;
             return true;
         }
 

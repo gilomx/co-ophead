@@ -9,7 +9,7 @@ namespace Coophead
     internal static class RemoteInputLab
     {
         private const uint SimulatedLatencyFrames = 3;
-        private const uint ModVersionToken = 0x001211;
+        private const uint ModVersionToken = 0x001212;
         // AirGPU/RDP puede entregar frames en ráfagas al cambiar de ventana.
         // Un hold de 1.25 s pausaba la partida varias veces por un microcorte.
         private const float PeerStallSeconds = 3f;
@@ -211,6 +211,7 @@ namespace Coophead
         private static bool timeScalePausedBySession;
         private static float previousSessionTimeScale = 1f;
         private static bool levelGatePauseRequested;
+        private static bool mirroredUiPauseRequested;
         private static float lastRemoteInputRealtime;
         private static bool hasRemoteInputActivity;
         private static bool remoteInputNeutralizedForStall;
@@ -538,6 +539,7 @@ namespace Coophead
             transport.Dispose();
             transport = nextTransport;
             transportMode = mode;
+            MapUiSynchronizer.Reset();
             ResetRemotePlayerState();
             transportWasConnected = false;
             Application.runInBackground = runInBackgroundForTesting;
@@ -561,6 +563,7 @@ namespace Coophead
             localPhysicalInputNeedsRearm = false;
             localPhysicalInputRearmNotBeforeFrame = 0;
             ResetRemotePlayerState();
+            MapUiSynchronizer.Reset();
             transport.Dispose();
             if (runInBackgroundCaptured)
             {
@@ -619,6 +622,7 @@ namespace Coophead
             }
             ProcessSessionContexts();
             ProcessSceneCommands();
+            MapUiSynchronizer.ProcessIncoming(transport, currentSceneEpoch);
             UpdateBlockedClientSceneRequest();
             UpdatePendingSceneCommandWatchdog();
             ProcessPlayerStates();
@@ -638,6 +642,8 @@ namespace Coophead
             {
                 CaptureHostPlayerOneInput();
                 CaptureAndSendPlayerState();
+                MapUiSynchronizer.CaptureAndSend(transport,
+                    localStateSessionNonce, currentSceneEpoch, false);
             }
 
             if (IsClient)
@@ -916,6 +922,7 @@ namespace Coophead
             ResetInputEdgeLatches();
             sourceTick = 0;
             transport.Reset();
+            MapUiSynchronizer.Reset();
             playerTwoReported = false;
             rewiredReadReported = false;
             lastTransportStatus = null;
@@ -1185,7 +1192,8 @@ namespace Coophead
 
         private static void ReleaseSessionPause()
         {
-            if (sessionHoldState != SessionHoldState.None || levelGatePauseRequested)
+            if (sessionHoldState != SessionHoldState.None ||
+                levelGatePauseRequested || mirroredUiPauseRequested)
                 return;
             if (!pauseAppliedBySession)
             {
@@ -1217,6 +1225,15 @@ namespace Coophead
         public static void SetLevelGatePause(bool paused)
         {
             levelGatePauseRequested = paused;
+            if (paused)
+                ApplySessionPause();
+            else
+                ReleaseSessionPause();
+        }
+
+        internal static void SetMirroredUiPause(bool paused)
+        {
+            mirroredUiPauseRequested = paused;
             if (paused)
                 ApplySessionPause();
             else
@@ -1532,7 +1549,8 @@ namespace Coophead
 
         public static float GetRemotePlayerOneAxis(int actionId)
         {
-            if (!CanDriveRemotePlayerOneVisual())
+            if (!CanDriveRemotePlayerOneVisual() ||
+                MapUiSynchronizer.ClientModalVisible)
                 return 0f;
             if (!playerOneVisualReported)
             {
@@ -1579,6 +1597,11 @@ namespace Coophead
             vertical = 0f;
             if (input == null || samplingLocalInput)
                 return false;
+
+            if (IsClientSession && MapUiSynchronizer.ClientModalVisible &&
+                (input.playerId == PlayerId.PlayerOne ||
+                    input.playerId == PlayerId.PlayerTwo))
+                return true;
 
             if (input.playerId == PlayerId.PlayerTwo && DrivesPlayerTwo)
             {
@@ -1754,6 +1777,8 @@ namespace Coophead
                 {
                     CaptureAndSendContext(true);
                     SendCurrentScene();
+                    MapUiSynchronizer.CaptureAndSend(transport,
+                        localStateSessionNonce, currentSceneEpoch, true);
                 }
             }
             else if (!connected && transport.PeerDisconnected)
@@ -1796,6 +1821,7 @@ namespace Coophead
                 received = new InputFrame();
                 previousHeld = InputButtons.None;
                 ResetRemotePlayerState();
+                MapUiSynchronizer.Reset();
                 hasRemoteContext = false;
                 hasPendingRemoteScene = false;
                 hasRemoteInputActivity = false;
@@ -2035,6 +2061,7 @@ namespace Coophead
         public static void OnSceneLoaded(string sceneName, LoadSceneMode mode)
         {
             LevelLoadGate.OnSceneLoaded(sceneName);
+            MapUiSynchronizer.OnSceneLoaded();
             if (sceneTransitionActive && sceneName == sceneTransitionTarget)
             {
                 Level.SetCurrentMode((Level.Mode)sceneTransitionDifficulty);
@@ -2058,6 +2085,8 @@ namespace Coophead
                 return;
 
             CaptureAndSendContext(true);
+            MapUiSynchronizer.CaptureAndSend(transport,
+                localStateSessionNonce, currentSceneEpoch, true);
         }
 
         private static void ProcessSceneCommands()
@@ -3937,8 +3966,9 @@ namespace Coophead
             var actorMoving = id == PlayerId.PlayerOne ?
                 latestRemotePlayerState.PlayerOneMapHorizontal != 0 ||
                     latestRemotePlayerState.PlayerOneMapVertical != 0 :
-                Mathf.Abs(received.Horizontal) > 16 ||
-                    Mathf.Abs(received.Vertical) > 16;
+                !MapUiSynchronizer.ClientModalVisible &&
+                    (Mathf.Abs(received.Horizontal) > 16 ||
+                    Mathf.Abs(received.Vertical) > 16);
 
             // Una divergencia grande ya no es latencia normal: se corrige aun
             // con el stick mantenido para que las colisiones no separen mapas.
@@ -4004,6 +4034,8 @@ namespace Coophead
         {
             if (IsClientSession && LocalPhysicalInputBlocked)
                 return 0f;
+            if (IsClientSession && MapUiSynchronizer.ClientModalVisible)
+                return 0f;
             return IsGameplayInputLocked() ? 0f : received.GetAxis(actionId);
         }
 
@@ -4050,6 +4082,8 @@ namespace Coophead
 
         private static bool CanConsumeClientMapButton(InputButtons button)
         {
+            if (IsClientSession && MapUiSynchronizer.ClientModalVisible)
+                return false;
             if (!ClientMapIsHostAuthoritative)
                 return true;
             if (button == InputButtons.EquipMenu)

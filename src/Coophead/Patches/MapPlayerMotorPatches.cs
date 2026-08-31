@@ -23,7 +23,8 @@ namespace Coophead.Patches
             // de inmediato evita sumar un viaje cliente -> host -> cliente a cada
             // paso; RemoteInputLab lo reconcilia después con el snapshot del host.
             var player = motor.player;
-            if (player != null && player.id == PlayerId.PlayerTwo)
+            if (player != null && player.id == PlayerId.PlayerTwo &&
+                !MapUiSynchronizer.ClientModalVisible)
                 return false;
 
             if (VelocityField != null)

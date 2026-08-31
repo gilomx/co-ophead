@@ -18,6 +18,8 @@ namespace Coophead.Transport
         private readonly Queue<SessionContext> contexts = new Queue<SessionContext>();
         private readonly Queue<PlayerStateSnapshot> playerStates = new Queue<PlayerStateSnapshot>();
         private readonly Queue<BossStateSnapshot> bossStates = new Queue<BossStateSnapshot>();
+        private UiStateSnapshot uiState;
+        private bool hasUiState;
         private readonly HashSet<uint> retiredInputSessionNonces = new HashSet<uint>();
         private readonly HashSet<uint> retiredStateSessionNonces = new HashSet<uint>();
         private readonly byte[] receiveBuffer = new byte[4096];
@@ -25,11 +27,14 @@ namespace Coophead.Transport
         private PlayerStateSnapshot pendingPlayerState;
         private bool hasPendingPlayerState;
         private byte[] pendingBossStateFrame;
+        private byte[] pendingUiStateFrame;
+        private bool preferUiState;
         private bool preferBossState;
         private int sendOffset;
         private uint nextSceneSequence = 1, nextContextSequence = 1;
+        private uint nextUiStateSequence = 1;
         private uint lastInputTick, lastSceneSequence, lastContextSequence, lastStateTick,
-            lastBossStateTick;
+            lastBossStateTick, lastUiStateSequence;
         private uint lastInputSessionNonce;
         private uint lastStateSessionNonce;
         private InputButtons lastHeld;
@@ -84,16 +89,18 @@ namespace Coophead.Transport
         {
             frames.Clear(); scenes.Clear(); contexts.Clear(); playerStates.Clear(); bossStates.Clear();
             lastInputTick = lastSceneSequence = lastContextSequence = lastStateTick =
-                lastBossStateTick = 0;
-            lastInputSessionNonce = 0;
-            lastStateSessionNonce = 0;
-            retiredInputSessionNonces.Clear();
-            retiredStateSessionNonces.Clear();
+                lastBossStateTick = lastUiStateSequence = 0;
+            RetireCurrentInputSessionNonce();
+            RetireCurrentStateSessionNonce();
             lastHeld = InputButtons.None;
             pendingPlayerState = default(PlayerStateSnapshot);
             hasPendingPlayerState = false;
             pendingBossStateFrame = null;
+            pendingUiStateFrame = null;
+            preferUiState = false;
             preferBossState = false;
+            uiState = default(UiStateSnapshot);
+            hasUiState = false;
             PeerDisconnected = false;
             PeerDisconnectReason = TransportDisconnectReason.None;
         }
@@ -141,6 +148,27 @@ namespace Coophead.Transport
         {
             if (host || contexts.Count == 0) { context = default(SessionContext); return false; }
             context = contexts.Dequeue(); return true;
+        }
+        public uint SendUiState(UiStateSnapshot state)
+        {
+            if (!host || !IsConnected) return 0;
+            state.Sequence = UiStateSequence.Assign(
+                ref nextUiStateSequence, state.Sequence);
+            pendingUiStateFrame = CreateFrame(Data,
+                LanUiStatePacketCodec.Encode(state));
+            return state.Sequence;
+        }
+        public bool TryReceiveUiState(out UiStateSnapshot state)
+        {
+            if (host || !hasUiState)
+            {
+                state = default(UiStateSnapshot);
+                return false;
+            }
+            state = uiState;
+            uiState = default(UiStateSnapshot);
+            hasUiState = false;
+            return true;
         }
         public void SendPlayerState(PlayerStateSnapshot state)
         {
@@ -227,6 +255,23 @@ namespace Coophead.Transport
             SessionContext context;
             if (LanSessionContextPacketCodec.TryDecode(packet, out context) && !host && context.Sequence > lastContextSequence)
             { lastContextSequence = context.Sequence; contexts.Enqueue(context); return; }
+            UiStateSnapshot receivedUiState;
+            if (LanUiStatePacketCodec.TryDecode(packet, out receivedUiState) &&
+                !host)
+            {
+                if (!TryActivateStateSessionNonce(
+                    receivedUiState.StateSessionNonce))
+                    return;
+                if (lastUiStateSequence == 0 ||
+                    unchecked((int)(receivedUiState.Sequence -
+                        lastUiStateSequence)) > 0)
+                {
+                    lastUiStateSequence = receivedUiState.Sequence;
+                    uiState = receivedUiState;
+                    hasUiState = true;
+                }
+                return;
+            }
             PlayerStateSnapshot state;
             if (LanPlayerStatePacketCodec.TryDecode(packet, out state) && !host)
             {
@@ -256,8 +301,7 @@ namespace Coophead.Transport
                 return true;
             if (retiredInputSessionNonces.Contains(nonce))
                 return false;
-            if (lastInputSessionNonce != 0)
-                retiredInputSessionNonces.Add(lastInputSessionNonce);
+            RetireCurrentInputSessionNonce();
             lastInputSessionNonce = nonce;
             lastInputTick = 0;
             lastHeld = InputButtons.None;
@@ -294,14 +338,30 @@ namespace Coophead.Transport
                 return true;
             if (retiredStateSessionNonces.Contains(nonce))
                 return false;
-            if (lastStateSessionNonce != 0)
-                retiredStateSessionNonces.Add(lastStateSessionNonce);
+            RetireCurrentStateSessionNonce();
             lastStateSessionNonce = nonce;
             lastStateTick = 0;
             lastBossStateTick = 0;
+            lastUiStateSequence = 0;
             playerStates.Clear();
             bossStates.Clear();
+            uiState = default(UiStateSnapshot);
+            hasUiState = false;
             return true;
+        }
+
+        private void RetireCurrentInputSessionNonce()
+        {
+            if (lastInputSessionNonce != 0)
+                retiredInputSessionNonces.Add(lastInputSessionNonce);
+            lastInputSessionNonce = 0;
+        }
+
+        private void RetireCurrentStateSessionNonce()
+        {
+            if (lastStateSessionNonce != 0)
+                retiredStateSessionNonces.Add(lastStateSessionNonce);
+            lastStateSessionNonce = 0;
         }
 
         private void QueueData(byte[] payload) { QueueFrame(Data, payload); }
@@ -342,6 +402,18 @@ namespace Coophead.Transport
         private byte[] TakePendingStateFrame()
         {
             byte[] frame;
+            var hasRealtimeState = hasPendingPlayerState ||
+                pendingBossStateFrame != null;
+            if (pendingUiStateFrame != null &&
+                (!hasRealtimeState || preferUiState))
+            {
+                frame = pendingUiStateFrame;
+                pendingUiStateFrame = null;
+                preferUiState = false;
+                return frame;
+            }
+            if (pendingUiStateFrame != null)
+                preferUiState = true;
             if (hasPendingPlayerState && pendingBossStateFrame != null)
             {
                 if (preferBossState)

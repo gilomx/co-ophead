@@ -4,7 +4,7 @@ namespace Coophead.Transport
 {
     internal static class InputFramePacketCodec
     {
-        public const byte ProtocolVersion = 13;
+        public const byte ProtocolVersion = 14;
         public const byte InputPacketType = 1;
         public const int PacketSize = 58;
         private const PlayerLoadoutFlags AllLoadoutFlags =

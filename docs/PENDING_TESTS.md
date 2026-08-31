@@ -1,8 +1,8 @@
-# Prueba 0.12.11: final de jefe, mapa, equipamiento y revive
+# Pruebas 0.12.11 y 0.12.12: combate y réplica de UI
 
 **Estado:** pendiente de prueba manual en dos equipos.
 
-Usar en ambos extremos exactamente:
+Primero usar en ambos extremos exactamente:
 
 - `releases/Coophead-0.12.11-Windows-x64-PRUEBA-NORMAL.zip`
 - `RunInBackground = false`
@@ -10,6 +10,40 @@ Usar en ambos extremos exactamente:
 
 No mezclar esta versión con una anterior: el token de `0.12.11` rechazará la conexión
 para evitar una sala que parezca unida pero use reglas de sincronización diferentes.
+
+Guardar ambos logs antes de reemplazarla. Después instalar, también en los dos equipos:
+
+- `releases/Coophead-0.12.12-Windows-x64-PRUEBA-MENUS.zip`
+- `RunInBackground = false`
+- `BlockLocalInputWhenUnfocused = false`
+
+`0.12.12` usa protocolo 14 y token propio; tampoco se puede mezclar con 0.12.11.
+
+## Regresiones específicas de 0.12.12
+
+1. Probar por separado, cuando estén disponibles, las tres variantes nativas de
+   entrada (`MapBasic`, `MapConfirm` y `MapDifficulty`). En Goopy, el host decide y
+   controla dificultad; el invitado debe ver la misma opción y el cierre antes de cargar.
+2. Frente a esa entrada, el invitado debe ver sólo su globo/binding aplicable, nunca
+   los dos globos con Z. El host sí debe ver el aviso de Player Two (`P2` si no hay
+   binding físico local).
+3. Abrir un diálogo del mapa con Player Two. Ambos deben ver el mismo texto, opciones
+   y cursor. Confirmar/cancelar sólo debe avanzar una vez y ambos deben cerrar juntos.
+4. Pausar dentro de un nivel desde el invitado. El host abre y controla la pausa base;
+   el invitado la ve con la misma selección y su juego queda realmente congelado.
+   Al cerrar, movimiento, simulación y audio deben reanudarse en ambas PCs.
+5. Con una UI abierta, provocar una transición/retry y después una desconexión y
+   reconexión. Ningún menú o diálogo de la escena/sesión anterior debe reaparecer.
+6. Si la conexión ya tiene ping alto o pérdida, anotar los valores mostrados por F6
+   y repetir menú, diálogo y pausa. Un estado cerrado nunca debe reaparecer; si no se
+   dispone de una red limitada, dejar esta variante anotada como no ejecutada.
+7. Confirmar que equipamiento, KO, `scene_win`, calificación y regreso al mapa siguen
+   funcionando igual que en 0.12.11.
+8. Guardar los dos `LogOutput.log` antes de volver a abrir Cuphead.
+
+Esta versión todavía no refleja Options/Achievements dentro de pausa, pausa de
+cutscenes ni menús especiales de DLC/notificaciones. Esos casos no cuentan como
+regresión de este ZIP, pero deben anotarse para la siguiente ronda.
 
 ## Regresiones específicas de 0.12.11
 

@@ -24,7 +24,7 @@ namespace Coophead.Transport
         private readonly Queue<BossStateSnapshot> receivedBossStates = new Queue<BossStateSnapshot>();
         private readonly HashSet<uint> retiredInputSessionNonces = new HashSet<uint>();
         private readonly HashSet<uint> retiredStateSessionNonces = new HashSet<uint>();
-        private readonly byte[] receiveBuffer = new byte[128];
+        private readonly byte[] receiveBuffer = new byte[2048];
         private EndPoint peer;
         private InputButtons lastReceivedHeld;
         private uint lastReceivedTick;
@@ -43,6 +43,13 @@ namespace Coophead.Transport
         private bool hasPendingContext;
         private uint nextContextSequence = 1;
         private uint lastReceivedContextSequence;
+        private DateTime lastUiStateSentUtc;
+        private UiStateSnapshot pendingUiState;
+        private bool hasPendingUiState;
+        private uint nextUiStateSequence = 1;
+        private uint lastReceivedUiStateSequence;
+        private UiStateSnapshot receivedUiState;
+        private bool hasReceivedUiState;
         private uint lastReceivedPlayerStateTick;
         private uint lastReceivedBossStateTick;
         private long receivedRealtimePackets;
@@ -128,13 +135,16 @@ namespace Coophead.Transport
             receivedBossStates.Clear();
             lastReceivedHeld = InputButtons.None;
             lastReceivedTick = 0;
-            lastReceivedInputSessionNonce = 0;
-            lastReceivedStateSessionNonce = 0;
-            retiredInputSessionNonces.Clear();
-            retiredStateSessionNonces.Clear();
+            RetireCurrentInputSessionNonce();
+            RetireCurrentStateSessionNonce();
             PingMilliseconds = -1;
             lastReceivedSceneSequence = 0;
             lastReceivedContextSequence = 0;
+            lastReceivedUiStateSequence = 0;
+            receivedUiState = default(UiStateSnapshot);
+            hasReceivedUiState = false;
+            pendingUiState = default(UiStateSnapshot);
+            hasPendingUiState = false;
             lastReceivedPlayerStateTick = 0;
             lastReceivedBossStateTick = 0;
             receivedRealtimePackets = 0;
@@ -194,6 +204,12 @@ namespace Coophead.Transport
             {
                 SendPacket(LanSessionContextPacketCodec.Encode(pendingContext), peer);
                 lastContextSentUtc = now;
+            }
+            if (host && IsConnected && hasPendingUiState &&
+                now - lastUiStateSentUtc >= ReliableRetryInterval)
+            {
+                SendPacket(LanUiStatePacketCodec.Encode(pendingUiState), peer);
+                lastUiStateSentUtc = now;
             }
         }
 
@@ -284,6 +300,34 @@ namespace Coophead.Transport
                 return false;
             }
             context = receivedContexts.Dequeue();
+            return true;
+        }
+
+        public uint SendUiState(UiStateSnapshot state)
+        {
+            if (!host)
+                return 0;
+            state.Sequence = UiStateSequence.Assign(
+                ref nextUiStateSequence, state.Sequence);
+
+            // Valida límites y contenido ahora, no durante un Update posterior.
+            LanUiStatePacketCodec.Encode(state);
+            pendingUiState = state;
+            hasPendingUiState = true;
+            lastUiStateSentUtc = DateTime.MinValue;
+            return state.Sequence;
+        }
+
+        public bool TryReceiveUiState(out UiStateSnapshot state)
+        {
+            if (host || !hasReceivedUiState)
+            {
+                state = default(UiStateSnapshot);
+                return false;
+            }
+            state = receivedUiState;
+            receivedUiState = default(UiStateSnapshot);
+            hasReceivedUiState = false;
             return true;
         }
 
@@ -383,6 +427,28 @@ namespace Coophead.Transport
                     {
                         lastReceivedContextSequence = context.Sequence;
                         receivedContexts.Enqueue(context);
+                    }
+                }
+                return;
+            }
+            UiStateSnapshot uiState;
+            if (LanUiStatePacketCodec.TryDecode(packet, out uiState))
+            {
+                if (!host && IsConnected && SameEndpoint(sender, peer))
+                {
+                    if (!TryActivateStateSessionNonce(
+                        uiState.StateSessionNonce))
+                        return;
+                    lastPacketReceivedUtc = now;
+                    SendControl(LanControlPacketCodec.UiStateAck,
+                        uiState.Sequence, peer);
+                    if (lastReceivedUiStateSequence == 0 ||
+                        unchecked((int)(uiState.Sequence -
+                            lastReceivedUiStateSequence)) > 0)
+                    {
+                        lastReceivedUiStateSequence = uiState.Sequence;
+                        receivedUiState = uiState;
+                        hasReceivedUiState = true;
                     }
                 }
                 return;
@@ -525,6 +591,14 @@ namespace Coophead.Transport
             {
                 lastPacketReceivedUtc = now;
                 hasPendingContext = false;
+                return;
+            }
+            if (host && IsConnected && type == LanControlPacketCodec.UiStateAck &&
+                SameEndpoint(sender, peer) && hasPendingUiState &&
+                value == pendingUiState.Sequence)
+            {
+                lastPacketReceivedUtc = now;
+                hasPendingUiState = false;
             }
         }
 
@@ -541,9 +615,14 @@ namespace Coophead.Transport
             receivedContexts.Clear();
             receivedPlayerStates.Clear();
             receivedBossStates.Clear();
+            receivedUiState = default(UiStateSnapshot);
+            hasReceivedUiState = false;
+            pendingUiState = default(UiStateSnapshot);
+            hasPendingUiState = false;
             PingMilliseconds = -1;
             lastReceivedPlayerStateTick = 0;
             lastReceivedBossStateTick = 0;
+            lastReceivedUiStateSequence = 0;
             receivedRealtimePackets = 0;
             estimatedMissingRealtimePackets = 0;
             Status = status;
@@ -611,8 +690,11 @@ namespace Coophead.Transport
             lastReceivedStateSessionNonce = nonce;
             lastReceivedPlayerStateTick = 0;
             lastReceivedBossStateTick = 0;
+            lastReceivedUiStateSequence = 0;
             receivedPlayerStates.Clear();
             receivedBossStates.Clear();
+            receivedUiState = default(UiStateSnapshot);
+            hasReceivedUiState = false;
             return true;
         }
 

@@ -27,6 +27,30 @@ var sent = new InputFrame
     GuestLoadoutRevision = 7,
     GuestLoadout = sentGuestLoadout,
 };
+var sentUiState = new UiStateSnapshot
+{
+    Sequence = 77,
+    StateSessionNonce = 0x33333333,
+    SceneEpoch = 19,
+    SceneHash = SceneIdentityHash.Compute("scene_map_world_1"),
+    Kind = UiStateKind.Dialogue,
+    Flags = UiStateFlags.Open | UiStateFlags.Waiting |
+        UiStateFlags.HasSelection | UiStateFlags.TailOnLeft |
+        UiStateFlags.ExpandRight | UiStateFlags.HideTail,
+    Owner = 1,
+    Variant = 1,
+    Selection = 2,
+    SubjectId = 37,
+    StepId = 9,
+    AuxMask = 0x00000012,
+    BaseX = -123.5f,
+    BaseY = 44.25f,
+    PanX = 18.75f,
+    PanY = -6.5f,
+    MaxLines = 4,
+    Text = "Diálogo sincronizado — 日本語",
+    Choices = new[] { "Primera opción", "Segunda opción", "Salir" },
+};
 
 transport.Send(sent);
 
@@ -66,11 +90,30 @@ transport.Send(new InputFrame { Tick = 20 });
 transport.Send(new InputFrame { Tick = 21 });
 Assert(transport.TryReceive(24, out var first) && first.Tick == 20, "Se rompió el orden FIFO.");
 Assert(transport.TryReceive(24, out var second) && second.Tick == 21, "No se entregó el segundo frame.");
+var firstLoopUiSequence = transport.SendUiState(new UiStateSnapshot
+{
+    StateSessionNonce = sentUiState.StateSessionNonce,
+    SceneHash = sentUiState.SceneHash,
+    Kind = UiStateKind.MapBasic,
+    Flags = UiStateFlags.Open,
+    Text = "primero",
+});
+var latestLoopUi = sentUiState;
+latestLoopUi.Sequence = 0;
+latestLoopUi.Text = "último";
+var latestLoopUiSequence = transport.SendUiState(latestLoopUi);
+Assert(firstLoopUiSequence != 0 && latestLoopUiSequence > firstLoopUiSequence,
+    "Loopback no asignó secuencias UI crecientes.");
+Assert(transport.TryReceiveUiState(out var loopUi) &&
+    loopUi.Sequence == latestLoopUiSequence && loopUi.Text == "último",
+    "Loopback no conservó únicamente el snapshot UI más reciente.");
+Assert(!transport.TryReceiveUiState(out _),
+    "Loopback entregó dos veces el mismo snapshot UI.");
 transport.Dispose();
 
 var encoded = InputFramePacketCodec.Encode(sent);
-Assert(InputFramePacketCodec.ProtocolVersion == 13,
-    "El protocolo de compatibilidad no se actualizó a v13.");
+Assert(InputFramePacketCodec.ProtocolVersion == 14,
+    "El protocolo de compatibilidad no se actualizó a v14.");
 Assert(encoded.Length == InputFramePacketCodec.PacketSize, "El codec produjo un tamaño inesperado.");
 Assert(InputFramePacketCodec.TryDecode(encoded, out var decoded), "El codec rechazó un paquete válido.");
     Assert(decoded.Tick == sent.Tick && decoded.Horizontal == sent.Horizontal &&
@@ -195,6 +238,154 @@ var nonControlPacket = LanControlPacketCodec.Encode(
     LanPlayerStatePacketCodec.PacketType, 0);
 Assert(!LanControlPacketCodec.TryDecode(nonControlPacket, out _, out _),
     "El codec de control aceptó un tipo de datos como control.");
+var uiAckPacket = LanControlPacketCodec.Encode(
+    LanControlPacketCodec.UiStateAck, 77);
+Assert(LanControlPacketCodec.TryDecode(uiAckPacket,
+        out var uiAckType, out var uiAckSequence) &&
+    uiAckType == LanControlPacketCodec.UiStateAck && uiAckSequence == 77,
+    "El codec de control perdió el ACK del snapshot UI.");
+
+Assert(SceneIdentityHash.Compute(string.Empty) == 0x811C9DC5 &&
+    SceneIdentityHash.Compute("a") == 0xE40C292C &&
+    SceneIdentityHash.Compute("scene_map_world_1") == sentUiState.SceneHash &&
+    SceneIdentityHash.Compute("scene_map_world_1") !=
+        SceneIdentityHash.Compute("scene_map_world_2"),
+    "El hash FNV-1a de identidad de escena no es determinista.");
+var nextUiSequence = 1u;
+Assert(UiStateSequence.Assign(ref nextUiSequence, 41) == 41 &&
+    nextUiSequence == 42 &&
+    UiStateSequence.Assign(ref nextUiSequence, 0) == 42 &&
+    nextUiSequence == 43,
+    "El asignador UI no avanzó después de una secuencia preasignada.");
+Assert(UiStateSequence.Assign(ref nextUiSequence, 41) == 43 &&
+    nextUiSequence == 44,
+    "El asignador UI reutilizó una secuencia explícita atrasada.");
+var wrappingUiSequence = uint.MaxValue;
+Assert(UiStateSequence.Assign(ref wrappingUiSequence, 0) == uint.MaxValue &&
+    wrappingUiSequence == 1 &&
+    UiStateSequence.Assign(ref wrappingUiSequence, 0) == 1 &&
+    wrappingUiSequence == 2,
+    "El asignador UI no saltó de uint.MaxValue a 1.");
+var halfRangeUiSequence = 2u;
+Assert(UiStateSequence.Assign(ref halfRangeUiSequence, 0x80000001) == 2 &&
+    halfRangeUiSequence == 3,
+    "El asignador UI aceptó un salto explícito ambiguo de media vuelta.");
+
+var encodedUiState = LanUiStatePacketCodec.Encode(sentUiState);
+UiStateSnapshot decodedUiState;
+var uiStateDecoded = LanUiStatePacketCodec.TryDecode(encodedUiState,
+    out decodedUiState);
+Assert(encodedUiState.Length <= 1400 && uiStateDecoded &&
+    decodedUiState.Sequence == sentUiState.Sequence &&
+    decodedUiState.SameAs(sentUiState),
+    "El codec UI alteró un snapshot con texto, opciones o presentación.");
+var sameUiDifferentSequence = decodedUiState;
+sameUiDifferentSequence.Sequence++;
+Assert(decodedUiState.SameAs(sameUiDifferentSequence),
+    "SameAs trató la secuencia de transporte como estado semántico UI.");
+sameUiDifferentSequence.Selection++;
+Assert(!decodedUiState.SameAs(sameUiDifferentSequence),
+    "SameAs ignoró un cambio semántico de selección UI.");
+
+var maxUiState = sentUiState;
+maxUiState.Text = new string('t', LanUiStatePacketCodec.MaxTextBytes);
+maxUiState.Choices = Enumerable.Range(0,
+        LanUiStatePacketCodec.MaxChoices)
+    .Select(_ => new string('c', LanUiStatePacketCodec.MaxChoiceBytes))
+    .ToArray();
+var maxUiPacket = LanUiStatePacketCodec.Encode(maxUiState);
+Assert(maxUiPacket.Length == LanUiStatePacketCodec.MaxPacketSize &&
+    maxUiPacket.Length <= 1400 &&
+    LanUiStatePacketCodec.TryDecode(maxUiPacket, out var decodedMaxUi) &&
+    decodedMaxUi.SameAs(maxUiState),
+    "El codec UI no respetó el datagrama máximo documentado.");
+
+Assert(!LanUiStatePacketCodec.TryDecode(encodedUiState[..^1], out _),
+    "El codec UI aceptó un paquete truncado.");
+var uiWithTrailingByte = new byte[encodedUiState.Length + 1];
+Buffer.BlockCopy(encodedUiState, 0, uiWithTrailingByte, 0,
+    encodedUiState.Length);
+Assert(!LanUiStatePacketCodec.TryDecode(uiWithTrailingByte, out _),
+    "El codec UI aceptó bytes residuales.");
+var invalidUiStatePacket = encodedUiState.ToArray();
+invalidUiStatePacket[0] = (byte)'X';
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó otra firma.");
+invalidUiStatePacket = encodedUiState.ToArray();
+invalidUiStatePacket[4]--;
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó otro protocolo.");
+invalidUiStatePacket = encodedUiState.ToArray();
+invalidUiStatePacket[5] = LanBossStatePacketCodec.PacketType;
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó otro tipo de paquete.");
+invalidUiStatePacket = encodedUiState.ToArray();
+Array.Clear(invalidUiStatePacket, 6, 4);
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó Sequence cero.");
+invalidUiStatePacket = encodedUiState.ToArray();
+Array.Clear(invalidUiStatePacket, 10, 4);
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó StateSessionNonce cero.");
+invalidUiStatePacket = encodedUiState.ToArray();
+Array.Clear(invalidUiStatePacket, 18, 4);
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó SceneHash cero.");
+invalidUiStatePacket = encodedUiState.ToArray();
+invalidUiStatePacket[22] = 0xFF;
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó un Kind desconocido.");
+invalidUiStatePacket = encodedUiState.ToArray();
+invalidUiStatePacket[23] = 0x80;
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó flags desconocidos.");
+invalidUiStatePacket = encodedUiState.ToArray();
+Buffer.BlockCopy(BitConverter.GetBytes(float.NaN), 0,
+    invalidUiStatePacket, 40, 4);
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó coordenadas no finitas.");
+invalidUiStatePacket = encodedUiState.ToArray();
+invalidUiStatePacket[60] = LanUiStatePacketCodec.MaxChoices + 1;
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó demasiadas opciones.");
+var invalidUtf8State = sentUiState;
+invalidUtf8State.Text = "x";
+invalidUtf8State.Choices = Array.Empty<string>();
+invalidUiStatePacket = LanUiStatePacketCodec.Encode(invalidUtf8State);
+invalidUiStatePacket[LanUiStatePacketCodec.FixedHeaderSize] = 0xFF;
+Assert(!LanUiStatePacketCodec.TryDecode(invalidUiStatePacket, out _),
+    "El codec UI aceptó UTF-8 inválido.");
+
+var oversizedUiRejected = false;
+try
+{
+    var oversizedUi = sentUiState;
+    oversizedUi.Text = new string('x',
+        LanUiStatePacketCodec.MaxTextBytes + 1);
+    LanUiStatePacketCodec.Encode(oversizedUi);
+}
+catch (ArgumentException)
+{
+    oversizedUiRejected = true;
+}
+Assert(oversizedUiRejected,
+    "El codec UI codificó texto por encima del límite.");
+oversizedUiRejected = false;
+try
+{
+    var oversizedUi = sentUiState;
+    oversizedUi.Choices = new[]
+    {
+        new string('x', LanUiStatePacketCodec.MaxChoiceBytes + 1),
+    };
+    LanUiStatePacketCodec.Encode(oversizedUi);
+}
+catch (ArgumentException)
+{
+    oversizedUiRejected = true;
+}
+Assert(oversizedUiRejected,
+    "El codec UI codificó una opción por encima del límite.");
 
 var friendlySignalingError = typeof(P2pInputTransport).GetMethod(
     "FriendlySignalingError",
@@ -577,6 +768,196 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
     }
     Assert(!client.TryReceiveContext(out _), "El cliente entregó un contexto duplicado.");
 
+    var udpFlags = System.Reflection.BindingFlags.Instance |
+        System.Reflection.BindingFlags.NonPublic;
+    var drainUdpSocket = typeof(UdpInputTransport).GetMethod(
+        "DrainSocket", udpFlags);
+    var handleUdpPacket = typeof(UdpInputTransport).GetMethod(
+        "HandlePacket", udpFlags);
+    var udpPeerField = typeof(UdpInputTransport).GetField("peer", udpFlags);
+    var pendingUiField = typeof(UdpInputTransport).GetField(
+        "pendingUiState", udpFlags);
+    var hasPendingUiField = typeof(UdpInputTransport).GetField(
+        "hasPendingUiState", udpFlags);
+    Assert(drainUdpSocket != null && handleUdpPacket != null &&
+        udpPeerField != null && pendingUiField != null &&
+        hasPendingUiField != null,
+        "No se encontraron los controles internos de fiabilidad UI UDP.");
+
+    var retryUi = sentUiState;
+    retryUi.Sequence = 0;
+    retryUi.Text = "Este primer datagrama se descarta";
+    retryUi.Choices = new[] { "Continuar", "Salir" };
+    var retryUiSequence = host.SendUiState(retryUi);
+    host.Update();
+    Thread.Sleep(10);
+    drainUdpSocket!.Invoke(client, null);
+
+    UiStateSnapshot receivedUiState = default;
+    var uiStateArrived = false;
+    for (var attempt = 0; attempt < 200 && !uiStateArrived; attempt++)
+    {
+        host.Update();
+        client.Update();
+        uiStateArrived = client.TryReceiveUiState(out receivedUiState);
+        if (!uiStateArrived) Thread.Sleep(5);
+    }
+    Assert(uiStateArrived && receivedUiState.Sequence == retryUiSequence &&
+        receivedUiState.SameAs(retryUi),
+        "UDP no recuperó el snapshot UI después de perder el primer datagrama.");
+    for (var attempt = 0; attempt < 20 &&
+        (bool)hasPendingUiField!.GetValue(host)!; attempt++)
+    {
+        host.Update();
+        client.Update();
+        Thread.Sleep(2);
+    }
+    Assert(!(bool)hasPendingUiField!.GetValue(host)!,
+        "El ACK UI no detuvo la retransmisión UDP.");
+
+    // Simula que el ACK anterior se perdió y llega una copia del mismo
+    // snapshot: debe confirmarse otra vez, pero no volver a entregarse.
+    pendingUiField!.SetValue(host, receivedUiState);
+    hasPendingUiField.SetValue(host, true);
+    var duplicateUiPacket = LanUiStatePacketCodec.Encode(receivedUiState);
+    handleUdpPacket!.Invoke(client, new object[]
+    {
+        duplicateUiPacket,
+        udpPeerField!.GetValue(client)!,
+        DateTime.UtcNow,
+    });
+    Assert(!client.TryReceiveUiState(out _),
+        "UDP entregó dos veces un snapshot UI duplicado.");
+    for (var attempt = 0; attempt < 20 &&
+        (bool)hasPendingUiField.GetValue(host)!; attempt++)
+    {
+        host.Update();
+        Thread.Sleep(2);
+    }
+    Assert(!(bool)hasPendingUiField.GetValue(host)!,
+        "El cliente no volvió a ACKear el snapshot UI duplicado.");
+
+    var openUi = sentUiState;
+    openUi.Sequence = 0;
+    openUi.Flags |= UiStateFlags.Open;
+    openUi.Text = "estado abierto reemplazable";
+    var openUiSequence = host.SendUiState(openUi);
+    var closeUi = openUi;
+    closeUi.Sequence = 0;
+    closeUi.Flags = UiStateFlags.None;
+    closeUi.Selection = -1;
+    closeUi.Text = string.Empty;
+    closeUi.Choices = Array.Empty<string>();
+    var closeUiSequence = host.SendUiState(closeUi);
+    Assert(closeUiSequence > openUiSequence,
+        "UDP no asignó una secuencia nueva al reemplazo UI.");
+    uiStateArrived = false;
+    for (var attempt = 0; attempt < 100 && !uiStateArrived; attempt++)
+    {
+        host.Update(); client.Update(); host.Update();
+        uiStateArrived = client.TryReceiveUiState(out receivedUiState);
+        if (!uiStateArrived) Thread.Sleep(5);
+    }
+    Assert(uiStateArrived && receivedUiState.Sequence == closeUiSequence &&
+        receivedUiState.SameAs(closeUi),
+        "UDP entregó el UI obsoleto en vez del último snapshot reemplazable.");
+    Assert(!client.TryReceiveUiState(out _),
+        "UDP conservó una cola de estados UI obsoletos.");
+
+    var preResetUiSequence = host.SendUiState(openUi);
+    Assert((bool)hasPendingUiField.GetValue(host)!,
+        "UDP no registró el snapshot UI pendiente antes de Reset.");
+    host.Reset();
+    Assert(!(bool)hasPendingUiField.GetValue(host)!,
+        "Reset no limpió el snapshot UI pendiente.");
+    client.Send(new InputFrame
+    {
+        Tick = 3,
+        InputSessionNonce = secondInputNonce,
+        Held = InputButtons.Super,
+    });
+    for (var attempt = 0; attempt < 20; attempt++)
+    {
+        host.Update();
+        Thread.Sleep(2);
+    }
+    Assert(!host.TryReceive(0, out _),
+        "Reset permitió reactivar una época UDP de input retirada.");
+    const uint resetInputNonce = 0x12121212;
+    client.Send(new InputFrame
+    {
+        Tick = 1,
+        InputSessionNonce = resetInputNonce,
+        Held = InputButtons.Jump,
+    });
+    arrived = false;
+    for (var attempt = 0; attempt < 100 && !arrived; attempt++)
+    {
+        host.Update();
+        arrived = host.TryReceive(0, out networkFrame);
+        if (!arrived) Thread.Sleep(5);
+    }
+    Assert(arrived && networkFrame.InputSessionNonce == resetInputNonce,
+        "Reset no permitió adoptar una época UDP de input nueva.");
+    var postResetUiSequence = host.SendUiState(openUi);
+    Assert(postResetUiSequence != preResetUiSequence &&
+        (bool)hasPendingUiField.GetValue(host)!,
+        "Reset reutilizó una secuencia UI pendiente anterior.");
+    handleUdpPacket.Invoke(host, new object[]
+    {
+        LanControlPacketCodec.Encode(LanControlPacketCodec.UiStateAck,
+            preResetUiSequence),
+        udpPeerField.GetValue(host)!,
+        DateTime.UtcNow,
+    });
+    Assert((bool)hasPendingUiField.GetValue(host)!,
+        "Un ACK UI anterior confirmó el snapshot posterior a Reset.");
+    host.Reset();
+    var resetReceiveUi = sentUiState;
+    resetReceiveUi.Sequence = closeUiSequence + 100;
+    handleUdpPacket.Invoke(client, new object[]
+    {
+        LanUiStatePacketCodec.Encode(resetReceiveUi),
+        udpPeerField.GetValue(client)!,
+        DateTime.UtcNow,
+    });
+    client.Reset();
+    Assert(!client.TryReceiveUiState(out _),
+        "Reset no limpió el snapshot UI recibido.");
+    var retiredResetUi = resetReceiveUi;
+    retiredResetUi.Sequence++;
+    handleUdpPacket.Invoke(client, new object[]
+    {
+        LanUiStatePacketCodec.Encode(retiredResetUi),
+        udpPeerField.GetValue(client)!,
+        DateTime.UtcNow,
+    });
+    Assert(!client.TryReceiveUiState(out _),
+        "Reset permitió reactivar una época UDP de estado retirada.");
+    const uint postResetUiNonce = 0x5A5A5A5A;
+    var postResetUi = resetReceiveUi;
+    postResetUi.Sequence = retiredResetUi.Sequence + 1;
+    postResetUi.StateSessionNonce = postResetUiNonce;
+    handleUdpPacket.Invoke(client, new object[]
+    {
+        LanUiStatePacketCodec.Encode(postResetUi),
+        udpPeerField.GetValue(client)!,
+        DateTime.UtcNow,
+    });
+    Assert(client.TryReceiveUiState(out var postResetReceivedUi) &&
+        postResetReceivedUi.StateSessionNonce == postResetUiNonce,
+        "Reset no permitió adoptar una época UDP de estado nueva.");
+    retiredResetUi.Sequence = postResetUi.Sequence + 1;
+    handleUdpPacket.Invoke(client, new object[]
+    {
+        LanUiStatePacketCodec.Encode(retiredResetUi),
+        udpPeerField.GetValue(client)!,
+        DateTime.UtcNow,
+    });
+    Assert(!client.TryReceiveUiState(out _),
+        "Una época UDP retirada sustituyó a la vigente después de Reset.");
+
+    const uint firstStateNonce = 0x5B5B5B5B;
     host.SendPlayerState(new PlayerStateSnapshot
     {
         Tick = 900,
@@ -605,7 +986,7 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
         PlayerTwoHitDirection = -1,
         PlayerOneSuperActionSequence = 42,
         PlayerTwoSuperActionSequence = 43,
-        StateSessionNonce = 0x33333333,
+        StateSessionNonce = firstStateNonce,
     });
     PlayerStateSnapshot receivedState = default;
     var stateArrived = false;
@@ -636,7 +1017,7 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
         receivedState.PlayerTwoHitDirection == -1 &&
         receivedState.PlayerOneSuperActionSequence == 42 &&
         receivedState.PlayerTwoSuperActionSequence == 43 &&
-        receivedState.StateSessionNonce == 0x33333333,
+        receivedState.StateSessionNonce == firstStateNonce,
         "El transporte alteró el snapshot de jugadores.");
 
     var encodedPlayerState = LanPlayerStatePacketCodec.Encode(receivedState);
@@ -650,7 +1031,7 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
         decodedPlayerState.PlayerTwoHitDirection == -1 &&
         decodedPlayerState.PlayerOneSuperActionSequence == 42 &&
         decodedPlayerState.PlayerTwoSuperActionSequence == 43 &&
-        decodedPlayerState.StateSessionNonce == 0x33333333,
+        decodedPlayerState.StateSessionNonce == firstStateNonce,
         "El codec de jugadores alteró un snapshot válido.");
     Assert(!LanPlayerStatePacketCodec.TryDecode(
         encodedPlayerState[..^1], out _),
@@ -682,7 +1063,7 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
         new PlayerStateSnapshot
         {
             Tick = 901,
-            StateSessionNonce = 0x33333333,
+            StateSessionNonce = firstStateNonce,
             PlayerOnePressed = InputButtons.Super,
             PlayerTwoMotionFlags = PlayerMotionFlags.Hit,
         });
@@ -713,7 +1094,7 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
     host.SendPlayerState(new PlayerStateSnapshot
     {
         Tick = 901,
-        StateSessionNonce = 0x33333333,
+        StateSessionNonce = firstStateNonce,
         PresentMask = 3,
         PlayerOneHealth = 3,
         PlayerTwoHealth = 2,
@@ -813,9 +1194,11 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
     }
     Assert(host.PingMilliseconds >= 0 && client.PingMilliseconds >= 0,
         "El transporte no midió el ping en ambos sentidos.");
-    Assert(host.EstimatedPacketLossPercent == 0 &&
-        client.EstimatedPacketLossPercent == 0,
-        "El transporte reportó pérdidas en la prueba local sin pérdida.");
+    Assert(host.EstimatedPacketLossPercent <= 0 &&
+        client.EstimatedPacketLossPercent <= 0,
+        "El transporte reportó pérdidas en la prueba local sin pérdida " +
+        "(host=" + host.EstimatedPacketLossPercent + "%, client=" +
+        client.EstimatedPacketLossPercent + "%).");
 }
 
 var goodbyePort = port + 2;
@@ -1041,6 +1424,38 @@ using (var relayProcess = System.Diagnostics.Process.Start(new System.Diagnostic
 
     const uint relayStateNonceA = 0x77777777;
     const uint relayStateNonceB = 0x88888888;
+    var relayUiOpen = sentUiState;
+    relayUiOpen.Sequence = 0;
+    relayUiOpen.StateSessionNonce = relayStateNonceA;
+    relayUiOpen.Kind = UiStateKind.MapConfirm;
+    relayUiOpen.Flags = UiStateFlags.Open;
+    relayUiOpen.Text = "relay abierto";
+    relayUiOpen.Choices = Array.Empty<string>();
+    var relayUiOpenSequence = internetHost.SendUiState(relayUiOpen);
+    var relayUiClose = relayUiOpen;
+    relayUiClose.Sequence = 0;
+    relayUiClose.Kind = UiStateKind.None;
+    relayUiClose.Flags = UiStateFlags.None;
+    relayUiClose.Text = string.Empty;
+    var relayUiCloseSequence = internetHost.SendUiState(relayUiClose);
+    Assert(relayUiOpenSequence != 0 &&
+        relayUiCloseSequence > relayUiOpenSequence,
+        "El relay no asignó secuencias UI crecientes.");
+    UiStateSnapshot relayUiState = default;
+    var relayUiArrived = false;
+    for (var attempt = 0; attempt < 200 && !relayUiArrived; attempt++)
+    {
+        internetHost.Update(); internetClient.Update();
+        relayUiArrived = internetClient.TryReceiveUiState(out relayUiState);
+        if (!relayUiArrived) Thread.Sleep(5);
+    }
+    Assert(relayUiArrived &&
+        relayUiState.Sequence == relayUiCloseSequence &&
+        relayUiState.SameAs(relayUiClose),
+        "El relay no entregó el snapshot UI más reciente.");
+    Assert(!internetClient.TryReceiveUiState(out _),
+        "El relay conservó una cola de snapshots UI obsoletos.");
+
     for (uint stateTick = 1000; stateTick < 1250; stateTick++)
     {
         internetHost.SendPlayerState(new PlayerStateSnapshot
@@ -1182,6 +1597,95 @@ using (var relayProcess = System.Diagnostics.Process.Start(new System.Diagnostic
         !internetClient.TryReceivePlayerState(out _),
         "El relay no conservó en orden una ráfaga recibida de PlayerState.");
 
+    var relayPrivateFlags = System.Reflection.BindingFlags.Instance |
+        System.Reflection.BindingFlags.NonPublic;
+    var takePendingRelayState = typeof(RelayInputTransport).GetMethod(
+        "TakePendingStateFrame", relayPrivateFlags);
+    var relayPendingUiField = typeof(RelayInputTransport).GetField(
+        "pendingUiStateFrame", relayPrivateFlags);
+    var relayHasPendingPlayerField = typeof(RelayInputTransport).GetField(
+        "hasPendingPlayerState", relayPrivateFlags);
+    var relayPreferUiField = typeof(RelayInputTransport).GetField(
+        "preferUiState", relayPrivateFlags);
+    Assert(takePendingRelayState != null && relayPendingUiField != null &&
+        relayHasPendingPlayerField != null && relayPreferUiField != null,
+        "No se encontraron los controles de arbitraje UI/realtime del relay.");
+    var alternatingRelayUi = relayUiClose;
+    alternatingRelayUi.Sequence = 0;
+    alternatingRelayUi.Kind = UiStateKind.Dialogue;
+    alternatingRelayUi.Flags = UiStateFlags.Open;
+    alternatingRelayUi.Text = "UI continua";
+    internetHost.SendUiState(alternatingRelayUi);
+    internetHost.SendPlayerState(new PlayerStateSnapshot
+    {
+        Tick = 5,
+        StateSessionNonce = relayStateNonceB,
+        PresentMask = 3,
+    });
+    relayPreferUiField!.SetValue(internetHost, false);
+    takePendingRelayState!.Invoke(internetHost, null);
+    Assert(!(bool)relayHasPendingPlayerField!.GetValue(internetHost)! &&
+        relayPendingUiField!.GetValue(internetHost) != null,
+        "UI continua dejó sin turno al estado realtime del relay.");
+    internetHost.SendPlayerState(new PlayerStateSnapshot
+    {
+        Tick = 6,
+        StateSessionNonce = relayStateNonceB,
+        PresentMask = 3,
+    });
+    takePendingRelayState.Invoke(internetHost, null);
+    Assert((bool)relayHasPendingPlayerField.GetValue(internetHost)! &&
+        relayPendingUiField.GetValue(internetHost) == null,
+        "El estado realtime continuo dejó sin turno a UI en el relay.");
+    takePendingRelayState.Invoke(internetHost, null);
+
+    internetHost.Reset();
+    internetClient.Reset();
+    relayPacketHandler.Invoke(internetHost, new object[]
+    {
+        InputFramePacketCodec.Encode(new InputFrame
+        {
+            Tick = 3,
+            InputSessionNonce = relayInputNonceB,
+        })
+    });
+    Assert(!internetHost.TryReceive(0, out _),
+        "Reset permitió reactivar una época de input retirada en relay.");
+    const uint relayInputNonceC = 0x69696969;
+    relayPacketHandler.Invoke(internetHost, new object[]
+    {
+        InputFramePacketCodec.Encode(new InputFrame
+        {
+            Tick = 1,
+            InputSessionNonce = relayInputNonceC,
+        })
+    });
+    Assert(internetHost.TryReceive(0, out var relayPostResetInput) &&
+        relayPostResetInput.InputSessionNonce == relayInputNonceC,
+        "Reset no permitió adoptar una época de input nueva en relay.");
+    relayPacketHandler.Invoke(internetClient, new object[]
+    {
+        LanPlayerStatePacketCodec.Encode(new PlayerStateSnapshot
+        {
+            Tick = 5,
+            StateSessionNonce = relayStateNonceB,
+        })
+    });
+    Assert(!internetClient.TryReceivePlayerState(out _),
+        "Reset permitió reactivar una época de estado retirada en relay.");
+    const uint relayStateNonceC = 0x89898989;
+    relayPacketHandler.Invoke(internetClient, new object[]
+    {
+        LanPlayerStatePacketCodec.Encode(new PlayerStateSnapshot
+        {
+            Tick = 1,
+            StateSessionNonce = relayStateNonceC,
+        })
+    });
+    Assert(internetClient.TryReceivePlayerState(out var relayPostResetState) &&
+        relayPostResetState.StateSessionNonce == relayStateNonceC,
+        "Reset no permitió adoptar una época de estado nueva en relay.");
+
     var incompatibleRelayPacket = InputFramePacketCodec.Encode(new InputFrame
     {
         Tick = 3,
@@ -1245,6 +1749,22 @@ if (!string.IsNullOrEmpty(signalingUrl))
         p2pFrame.GuestLoadoutRevision == 7 &&
         p2pFrame.GuestLoadout.SameAs(sentGuestLoadout),
         "El frame o el loadout no atravesaron P2P.");
+    var p2pUi = sentUiState;
+    p2pUi.Sequence = 0;
+    p2pUi.Text = "UI delegada por P2P";
+    var p2pUiSequence = p2pHost.SendUiState(p2pUi);
+    UiStateSnapshot p2pUiReceived = default;
+    var p2pUiArrived = false;
+    for (var attempt = 0; attempt < 200 && !p2pUiArrived; attempt++)
+    {
+        p2pHost.Update(); p2pGuest.Update(); p2pHost.Update();
+        p2pUiArrived = p2pGuest.TryReceiveUiState(out p2pUiReceived);
+        if (!p2pUiArrived) Thread.Sleep(5);
+    }
+    Assert(p2pUiSequence != 0 && p2pUiArrived &&
+        p2pUiReceived.Sequence == p2pUiSequence &&
+        p2pUiReceived.SameAs(p2pUi),
+        "P2P no delegó el canal UI al transporte UDP.");
     stunRunning = false; fakeStun.Close(); stunThread.Join(1000);
 }
 

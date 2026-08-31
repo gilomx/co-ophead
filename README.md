@@ -4,13 +4,18 @@ Experimento de multijugador cooperativo nativo para **Cuphead en Windows/Steam**
 En lugar de transmitir video como Steam Remote Play, cada equipo ejecuta su propia
 copia del juego y el mod intercambia entradas y una cantidad pequeña de estado.
 
-## Descargar la prueba 0.12.11
+## Descargar la prueba experimental 0.12.12
 
-**[Descargar Co-ophead 0.12.11 para Windows x64](https://github.com/gilomx/co-ophead/raw/refs/heads/main/releases/Coophead-0.12.11-Windows-x64-PRUEBA-NORMAL.zip)**
+**[Descargar Co-ophead 0.12.12 para Windows x64](https://github.com/gilomx/co-ophead/raw/refs/heads/main/releases/Coophead-0.12.12-Windows-x64-PRUEBA-MENUS.zip)**
 
 Es un paquete universal: el host y el invitado instalan exactamente el mismo ZIP.
 Ya incluye BepInEx 5.4.23.4, Co-ophead y la configuración P2P; no requiere VPN,
 abrir puertos ni instalar programas adicionales.
+
+Para comparar los cambios de menús conviene probar primero la
+[base 0.12.11](https://github.com/gilomx/co-ophead/raw/refs/heads/main/releases/Coophead-0.12.11-Windows-x64-PRUEBA-NORMAL.zip),
+guardar sus logs y después instalar 0.12.12 en ambos equipos. Las versiones no se
+pueden mezclar dentro de una misma sala.
 
 1. Cada jugador extrae el contenido del ZIP en la carpeta que contiene `Cuphead.exe`.
 2. Ambos abren Cuphead y seleccionan **CO-OPHEAD** en el primer menú.
@@ -56,7 +61,7 @@ procedimiento y los resultados esperados están en
 
 ## Estado
 
-La compilación de desarrollo y el ZIP universal de prueba actuales son `0.12.11`.
+La compilación de desarrollo y el ZIP universal experimental actuales son `0.12.12`.
 Esta versión añade **CO-OPHEAD** al primer menú con la misma tipografía y composición del frontend,
 permite copiar el código de sala, muestra el reloj de arena original durante la
 conexión y separa correctamente Player One/Player Two en el invitado. También muestra
@@ -92,6 +97,13 @@ el KO autoritativo también se bloquean revives, posiciones y acciones tardías.
 mapa, el invitado puede abrir y ver su equipamiento con sus propios controles; ambas
 copias siguen usando los loadouts temporales de la sesión.
 
+`0.12.12` añade un canal fiable de estado visual para que el invitado vea el menú de
+entrada y dificultad de nivel, los diálogos del mapa y la pausa base elegidos por el
+host. El invitado sólo representa esos estados: no ejecuta `Dialoguer`, callbacks ni
+cargadores de escena. La pausa reflejada también congela su simulación, audio y
+componentes pausables. Los submenús Options/Achievements, la pausa de cutscenes y UIs
+especiales de DLC o notificaciones todavía no forman parte de esta réplica.
+
 Una salida voluntaria envía una despedida explícita: el host quita a Player Two,
 reanuda el juego inmediatamente y muestra un aviso. **Remover Player Two** cierra la
 conexión en ambos extremos y vuelve al inicio, sin reincorporación automática. Los
@@ -113,7 +125,7 @@ progreso local mientras está conectado: Co-ophead bloquea las rutas nativas de 
 y restaura al salir una copia en memoria de cada slot prestado. Cuphead asigna
 automáticamente al segundo jugador el personaje opuesto al primero, evitando personajes
 duplicados.
-Como todavía no existe un selector de save para el invitado, `0.12.11` toma el
+Como todavía no existe un selector de save para el invitado, `0.12.12` toma el
 loadout de Player One del slot local que Cuphead tenga activo al pulsar **UNIRSE**
 (normalmente el primer slot) y lo presta temporalmente a Player Two. El catálogo,
 las victorias y el mapa continúan siendo los del save autoritativo del host.
@@ -128,18 +140,17 @@ del host sigue siendo una fase posterior.
 dotnet build .\src\Coophead\Coophead.csproj -c Debug
 ```
 
-En esta máquina Cuphead está en
-`C:\Program Files (x86)\Steam\steamapps\common\Cuphead`. Se puede definir
-`CUPHEAD_PATH` como propiedad de MSBuild o copiar `Directory.Build.props.example` a
-`Directory.Build.props` y editarla.
+Define `CUPHEAD_PATH` como propiedad de MSBuild o copia
+`Directory.Build.props.example` a `Directory.Build.props` y cambia allí la ruta de
+tu instalación de Cuphead.
 
 Para probar manualmente, copia `src/Coophead/bin/Debug/net35/Coophead.dll` a
-`Cuphead/BepInEx/plugins/Coophead/`, inicia el juego y busca `Co-ophead 0.12.11
+`Cuphead/BepInEx/plugins/Coophead/`, inicia el juego y busca `Co-ophead 0.12.12
 cargado` en `BepInEx/LogOutput.log`.
 
 ### Remote Input Lab
 
-La versión de desarrollo `0.12.11` puede crear y controlar localmente a Player Two sin un segundo
+La versión de desarrollo `0.12.12` puede crear y controlar localmente a Player Two sin un segundo
 mando. Pulsa `F8` desde el título y después entra normalmente a una partida guardada.
 Cuphead creará a ambos jugadores al cargar el mapa:
 
