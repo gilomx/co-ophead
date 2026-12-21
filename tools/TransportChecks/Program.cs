@@ -419,8 +419,8 @@ var sentBossState = new BossStateSnapshot
     TransitionId = 77,
     LevelId = 12,
     Flags = BossStateFlags.Active,
-    Phase = 2,
-    ActiveActor = 1 | 4,
+    Phase = 3,
+    ActiveActor = 2 | 4,
     ActionState = 3,
     CurrentHealth = 42.5f,
     TotalHealth = 100f,
@@ -1186,6 +1186,8 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
         receivedBossState.AnimatorNormalizedTime == sentBossState.AnimatorNormalizedTime,
         "UDP alteró el snapshot del jefe.");
 
+    CheckGoopyDifficulties(host, client, receivedContext, receivedBossState.Tick);
+
     for (var attempt = 0; attempt < 100 &&
         (host.PingMilliseconds < 0 || client.PingMilliseconds < 0); attempt++)
     {
@@ -1775,6 +1777,115 @@ static void Assert(bool condition, string message)
 {
     if (!condition)
         throw new InvalidOperationException(message);
+}
+
+static void CheckGoopyDifficulties(IInputFrameTransport host,
+    IInputFrameTransport client, SessionContext context, uint tick)
+{
+    const int slime = 1450863107;
+    Assert(SlimeFightPolicy.HostHealth(true, 280f, 1000f) == 0f &&
+        SlimeFightPolicy.HostHealth(false, 280f, 1000f) == 280f &&
+        SlimeFightPolicy.HostHealth(false, -1f, 1000f) == 0f,
+        "Goopy no distinguió el KO anticipado de una pelea activa.");
+    foreach (var (mode, hp) in new[] { (0, 1000), (1, 1200), (2, 1400) })
+    {
+        var transition = host.SendScene(new SceneCommand
+        {
+            SceneName = "scene_level_slime", LevelId = slime,
+            Difficulty = (byte)mode, Flags = SceneCommandFlags.CoordinatedTransition,
+        });
+        context.Flags = 1 | 4;
+        context.CurrentLevel = slime;
+        context.LoadTransitionId = transition;
+        context.Difficulty = (byte)mode;
+        host.SendContext(context);
+        SceneCommand scene = default;
+        SessionContext remote = default;
+        for (var i = 0; i < 100; i++)
+        {
+            host.Update();
+            client.Update();
+            if (scene.Sequence == 0) client.TryReceiveScene(out scene);
+            if (remote.Sequence == 0) client.TryReceiveContext(out remote);
+            if (scene.Sequence != 0 && remote.Sequence != 0) break;
+            Thread.Sleep(5);
+        }
+        Assert(scene.Sequence == transition && scene.Difficulty == mode &&
+            scene.SceneName == "scene_level_slime" && scene.IsCoordinatedTransition &&
+            SceneTransitionPolicy.HasMatchingContext(scene, true, remote),
+            $"No se coordinó Goopy en dificultad {mode}.");
+        remote.Difficulty = (byte)((mode + 1) % 3);
+        Assert(!SceneTransitionPolicy.HasMatchingContext(scene, true, remote),
+            "Goopy aceptó el contexto de otra dificultad.");
+
+        var simple = mode == 0;
+        BossStateSnapshot Send(byte phase, byte actors, byte action, float health)
+        {
+            var sent = new BossStateSnapshot
+            {
+                LevelId = slime, Tick = ++tick, TransitionId = transition,
+                Phase = phase, ActiveActor = actors, ActionState = action,
+                TotalHealth = hp, CurrentHealth = health,
+                Flags = BossStateFlags.Active |
+                    (health == 0 ? BossStateFlags.Defeated : BossStateFlags.None),
+            };
+            host.SendBossState(sent);
+            BossStateSnapshot result = default;
+            for (var i = 0; i < 100; i++)
+            {
+                host.Update();
+                client.Update();
+                if (client.TryReceiveBossState(out result)) break;
+                Thread.Sleep(5);
+            }
+            Assert(result.Tick == sent.Tick && result.CurrentHealth == health &&
+                result.Flags == sent.Flags && result.ActiveActor == actors &&
+                result.Phase == phase && result.ActionState == action &&
+                SlimeFightPolicy.Accepts(result, scene.Sequence, simple, hp),
+                $"Goopy {mode} perdió fase {phase}, actores {actors}, HP {health}.");
+            return result;
+        }
+
+        var first = Send(0, 1, 1, hp);
+        Assert(!SlimeFightPolicy.Accepts(first, transition + 1, simple, hp) &&
+            !SlimeFightPolicy.Accepts(first, transition, simple, hp + 200),
+            "El reintento aceptó un estado de otro combate.");
+        var invalidKo = first;
+        invalidKo.Flags |= BossStateFlags.Defeated;
+        Assert(!SlimeFightPolicy.Accepts(invalidKo, transition, simple, hp),
+            "Goopy aceptó un KO con vida positiva en el paquete.");
+        if (simple)
+        {
+            var generic = Send(1, 1, 1, 799);
+            Assert(SlimeFightPolicy.ContinuesMotion(first, generic) &&
+                !SlimeFightPolicy.Accepts(generic, transition, false, hp),
+                "La fase intermedia de Simple debe conservar al Goopy pequeño.");
+        }
+        var changing = Send(2, 1, 1, simple ? 559 : hp * 0.75f);
+        var big = Send(2, 2, 1, hp * 0.5f);
+        Assert(!SlimeFightPolicy.ContinuesMotion(changing, big),
+            "Goopy grande heredó la velocidad del pequeño.");
+        if (simple)
+        {
+            var ko = Send(2, 2, 3, 0);
+            Assert(!SlimeFightPolicy.ContinuesMotion(big, ko),
+                "El KO de Simple mantuvo la predicción del salto.");
+            continue;
+        }
+
+        var threshold = mode == 2 ? 503 : 371;
+        Send(3, 2, 3, threshold);
+        var intro = Send(3, 6, 1, threshold);
+        Assert(!SlimeFightPolicy.Accepts(intro, transition, true, hp),
+            "Simple aceptó la lápida.");
+        Send(3, 4, 1, threshold);
+        var moving = Send(3, 4, 2, 100);
+        var smash = Send(3, 4, 3, 50);
+        var defeated = Send(3, 4, 3, 0);
+        Assert(!SlimeFightPolicy.ContinuesMotion(moving, smash) &&
+            !SlimeFightPolicy.ContinuesMotion(smash, defeated),
+            "La lápida arrastró velocidad al atacar o al llegar al KO.");
+    }
 }
 
 static byte[] CreateStunResponse(byte[] request, System.Net.IPEndPoint endpoint)

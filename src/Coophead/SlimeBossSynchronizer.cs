@@ -2,14 +2,12 @@ using HarmonyLib;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Coophead.Transport;
+using static Coophead.SlimeFightPolicy;
 
 namespace Coophead
 {
     internal static class SlimeBossSynchronizer
     {
-        private const byte SmallActor = 1;
-        private const byte BigActor = 2;
-        private const byte TombstoneActor = 4;
         private const float SnapshotTimeoutSeconds = 0.5f;
         private const float MinVelocitySampleSeconds = 0.008f;
         private const float VelocityStallSeconds = 0.25f;
@@ -36,9 +34,6 @@ namespace Coophead
         private static readonly System.Reflection.FieldInfo TombstoneStateField =
             AccessTools.Field(typeof(SlimeLevelTombstone),
                 "<state>k__BackingField");
-        private static readonly System.Reflection.FieldInfo BossCurrentHealthField =
-            AccessTools.Field(typeof(LevelProperties.Slime),
-                "<CurrentHealth>k__BackingField");
         private static readonly System.Reflection.MethodInfo SetSuperMeterMethod =
             AccessTools.PropertySetter(typeof(PlayerStatsManager), "SuperMeter");
         private static readonly System.Reflection.MethodInfo SuperChangedMethod =
@@ -87,7 +82,7 @@ namespace Coophead
         private static byte lastLoggedPhase = byte.MaxValue;
         private static byte lastLoggedActors = byte.MaxValue;
         private static bool firstSnapshotLogged;
-        private static bool defeatLogged;
+        private static bool mismatchLogged;
         private static bool authoritativeDefeatConfirmed;
         private static bool authorityArmed;
         private static byte playerHealthBaselineMask;
@@ -146,7 +141,7 @@ namespace Coophead
             lastLoggedPhase = byte.MaxValue;
             lastLoggedActors = byte.MaxValue;
             firstSnapshotLogged = false;
-            defeatLogged = false;
+            mismatchLogged = false;
             authoritativeDefeatConfirmed = false;
             authorityArmed = false;
             playerHealthBaselineMask = 0;
@@ -193,10 +188,10 @@ namespace Coophead
                 animator.GetCurrentAnimatorStateInfo(0);
             var position = activeActor.transform.position;
             var scale = activeActor.transform.localScale;
-            var currentHealth = Mathf.Clamp(properties.CurrentHealth,
-                0f, properties.TotalHealth);
+            var currentHealth = HostHealth(Level.Won, properties.CurrentHealth,
+                properties.TotalHealth);
             var flags = BossStateFlags.Active;
-            if (properties.CurrentHealth <= 0f)
+            if (currentHealth <= 0f)
                 flags |= BossStateFlags.Defeated;
 
             transport.SendBossState(new BossStateSnapshot
@@ -236,17 +231,32 @@ namespace Coophead
                     continue;
 
                 var sceneName = SceneManager.GetActiveScene().name;
-                if (sceneName != "scene_level_slime")
+                if (sceneName != SlimeFightPolicy.SceneName)
                     continue;
                 var level = Level.Current as SlimeLevel;
                 if (level == null || !level.Started ||
                     RemoteInputLab.SceneTransitionActive ||
                     LevelLoadGate.IsHoldingGameplay)
                     continue;
-                if (state.TransitionId == 0 ||
-                    state.TransitionId != RemoteInputLab.CurrentSceneEpoch ||
-                    state.Phase > 3 || !IsValidActorMask(state.ActiveActor) ||
-                    state.ActionState > 3)
+                var properties = GetProperties(level);
+                if (properties == null)
+                    continue;
+                if (!Accepts(state, RemoteInputLab.CurrentSceneEpoch,
+                    level.mode == Level.Mode.Easy, properties.TotalHealth))
+                {
+                    if (!mismatchLogged && state.TransitionId != 0 &&
+                        state.TransitionId == RemoteInputLab.CurrentSceneEpoch)
+                    {
+                        mismatchLogged = true;
+                        Plugin.Log.LogWarning("[BossSync] Goopy: estado incompatible con " +
+                            level.mode + " (HP local=" + properties.TotalHealth +
+                            ", HP host=" + state.TotalHealth + ", fase=" + state.Phase +
+                            ", actores=" + state.ActiveActor + ").");
+                    }
+                    continue;
+                }
+                if (authoritativeDefeatConfirmed &&
+                    (state.Flags & BossStateFlags.Defeated) == 0)
                     continue;
 
                 if (!authorityArmed)
@@ -254,8 +264,7 @@ namespace Coophead
 
                 var now = Time.realtimeSinceStartup;
                 if (hasLatest && latestScene == sceneName &&
-                    PrimaryActor(latest.ActiveActor) ==
-                        PrimaryActor(state.ActiveActor))
+                    ContinuesMotion(latest, state))
                 {
                     var elapsed = now - latestReceivedRealtime;
                     if (elapsed >= MinVelocitySampleSeconds &&
@@ -264,8 +273,12 @@ namespace Coophead
                         var measuredVelocity = new Vector2(
                             (state.X - latest.X) / elapsed,
                             (state.Y - latest.Y) / elapsed);
+                        // La lápida de Experto supera el límite de los slimes.
+                        var speedLimit = PrimaryActor(state.ActiveActor) ==
+                            TombstoneActor ? properties.CurrentState.tombstone.moveSpeed :
+                            MaxInferredSpeed;
                         measuredVelocity = Vector2.ClampMagnitude(
-                            measuredVelocity, MaxInferredSpeed);
+                            measuredVelocity, speedLimit);
                         inferredVelocity = Vector2.Lerp(inferredVelocity,
                             measuredVelocity, VelocityFilterWeight);
                     }
@@ -288,7 +301,7 @@ namespace Coophead
                 {
                     firstSnapshotLogged = true;
                     Plugin.Log.LogMessage("[BossSync] Goopy: primer snapshot " +
-                        "autoritativo recibido (HP=" +
+                        "autoritativo recibido (modo=" + level.mode + ", HP=" +
                         state.CurrentHealth.ToString("0.0") + "/" +
                         state.TotalHealth.ToString("0.0") + ").");
                 }
@@ -301,11 +314,10 @@ namespace Coophead
                         state.Phase + " actores=" + state.ActiveActor +
                         " acción=" + state.ActionState + ".");
                 }
-                if (!defeatLogged &&
+                if (!authoritativeDefeatConfirmed &&
                     (state.Flags & BossStateFlags.Defeated) != 0)
                 {
                     authoritativeDefeatConfirmed = true;
-                    defeatLogged = true;
                     Plugin.Log.LogMessage("[BossSync] Goopy: KO confirmado " +
                         "por el host.");
                 }
@@ -407,13 +419,6 @@ namespace Coophead
                 "del host; IA local detenida.");
         }
 
-        private static bool IsValidActorMask(byte actors)
-        {
-            return actors == SmallActor || actors == BigActor ||
-                actors == TombstoneActor ||
-                actors == (BigActor | TombstoneActor);
-        }
-
         private static void SelectHostActors(SlimeLevelSlime small,
             SlimeLevelSlime big, SlimeLevelTombstone tombstone,
             out byte actors, out Component activeActor, out byte actionState)
@@ -453,29 +458,12 @@ namespace Coophead
             var authoritativeHealth = Mathf.Clamp(latest.CurrentHealth,
                 0f, properties.TotalHealth);
 
-            // Antes de armar la autoridad el invitado puede haber simulado unos
-            // pocos frames. Si en ellos registró daño propio, no debemos dejarlo
-            // permanentemente por delante del host.
-            if (!bossHealthBaselineApplied)
-            {
-                bossHealthBaselineApplied = true;
-                if (properties.CurrentHealth < authoritativeHealth)
-                {
-                    if (BossCurrentHealthField != null)
-                        BossCurrentHealthField.SetValue(properties,
-                            authoritativeHealth);
-                    return;
-                }
-            }
-
+            // El primer ajuste puede deshacer daño local anterior al primer
+            // paquete. DealDamage corrige también la fase y el daño del timeline.
             var damage = properties.CurrentHealth - authoritativeHealth;
-            if (damage > 0.001f)
-            {
-                // DealDamage conserva el timeline, los cambios de fase y el KO del
-                // nivel. Los métodos que arrancan IA/transformaciones visuales están
-                // anulados sólo en el invitado y la imagen llega por snapshot.
+            if (damage > 0f || (!bossHealthBaselineApplied && damage < 0f))
                 properties.DealDamage(damage);
-            }
+            bossHealthBaselineApplied = true;
         }
 
         private static void ApplyActorState(Component actor,
@@ -496,7 +484,8 @@ namespace Coophead
             var distance = Vector2.Distance(actor.transform.position, target);
             var actorChanged = PrimaryActor(lastAppliedActors) !=
                 PrimaryActor(latest.ActiveActor);
-            if (actorChanged || distance > ActorEmergencySnapDistance)
+            if (actorChanged || authoritativeDefeatConfirmed ||
+                distance > ActorEmergencySnapDistance)
                 actor.transform.position = target;
             else
                 actor.transform.position = Vector3.Lerp(
@@ -577,8 +566,10 @@ namespace Coophead
             {
                 if (actor == tombstone && TombstoneBossDeathMethod != null)
                     TombstoneBossDeathMethod.Invoke(tombstone, null);
-                else
+                else if (latest.AnimatorStateHash == 0)
                 {
+                    // En Simple, el host ya eligió la muerte en el aire o en el
+                    // suelo. Die() usaría el inAir de la IA local detenida.
                     var slime = actor as SlimeLevelSlime;
                     if (slime != null && SlimeBossDeathMethod != null)
                         SlimeBossDeathMethod.Invoke(slime, null);
@@ -1134,15 +1125,6 @@ namespace Coophead
                 BigSlimeField.GetValue(level) as SlimeLevelSlime;
             tombstone = TombstoneField == null ? null :
                 TombstoneField.GetValue(level) as SlimeLevelTombstone;
-        }
-
-        private static byte PrimaryActor(byte actors)
-        {
-            if ((actors & TombstoneActor) != 0)
-                return TombstoneActor;
-            if ((actors & SmallActor) != 0)
-                return SmallActor;
-            return (byte)(actors & BigActor);
         }
 
         private static bool IsNewerTick(uint candidate, uint current)

@@ -17,8 +17,11 @@ namespace Coophead.Transport
                 return true;
             if (!hasContext)
                 return false;
-            return !command.IsCoordinatedTransition ||
-                context.LoadTransitionId == command.Sequence;
+            if (!command.IsCoordinatedTransition)
+                return true;
+            return context.LoadTransitionId == command.Sequence &&
+                (command.SceneName != SlimeFightPolicy.SceneName ||
+                    context.Difficulty == command.Difficulty);
         }
     }
 }

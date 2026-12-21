@@ -4,6 +4,18 @@ using HarmonyLib;
 
 namespace Coophead.Patches
 {
+    // Awake copia CurrentMode y crea la vida, las fases y el objetivo de tiempo.
+    // Un cambio de menú tardío debe quedar resuelto antes de ese punto.
+    [HarmonyPatch(typeof(Level), "Awake")]
+    internal static class SlimeLevelDifficultyPatch
+    {
+        private static void Prefix(Level __instance)
+        {
+            if (__instance is SlimeLevel)
+                RemoteInputLab.RestoreSlimeTransitionMode();
+        }
+    }
+
     // El invitado conserva los objetos de las tres formas, pero no ejecuta su IA.
     // La forma, posición y animación visibles llegan desde el host en LateUpdate.
     [HarmonyPatch]

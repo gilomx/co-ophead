@@ -1,4 +1,33 @@
-# Pruebas 0.12.11 y 0.12.12: combate y réplica de UI
+# Prueba 0.12.13 de Goopy en Simple, Normal y Experto
+
+**Pendiente de validación en dos equipos.** Instalar el
+[mismo ZIP](../releases/Coophead-0.12.13-Windows-x64-PRUEBA-GOOPY.zip) en ambos.
+La sesión conserva el protocolo 14 y usa un identificador de versión nuevo.
+El anfitrión necesita una partida con Experto desbloqueado.
+
+1. En la entrada de Goopy, cambiar varias veces la selección y confirmar Simple.
+   Comprobar que el invitado ve la misma opción. Si es posible, usar un invitado
+   que aún tenga Experto bloqueado en su partida local.
+2. En cada dificultad, perder y reintentar. Confirmar que el combate reinicia con
+   la vida y forma correctas. Después, ganar y comprobar que ambos llegan una sola
+   vez a los resultados y vuelven al mapa.
+3. Probar Experto y después Normal en la misma sesión. Revisar especialmente el
+   cambio de dirección de la lápida, el frenado antes de caer y el daño a Player Two.
+4. Volver a Simple después de jugar con lápida. Dar el último golpe mientras
+   Goopy salta y comprobar que la caída y el KO coinciden en ambas pantallas.
+
+| Dificultad | Modo y vida máxima en el log del invitado | Fases y formas esperadas |
+| --- | --- | --- |
+| Simple | `Easy`, 1000 | Pequeño (0 → 1), grande (2), KO sin lápida |
+| Normal | `Normal`, 1200 | Pequeño (0), grande (2), lápida (3) por debajo del 31 % de vida |
+| Experto | `Hard`, 1400 | Pequeño (0), grande (2), lápida (3) por debajo del 36 % de vida |
+
+En `BepInEx/LogOutput.log`, buscar `[BossSync] Goopy`. La fase puede adelantarse
+a la animación. Durante la caída de la lápida es normal ver `actores=6` antes de
+`actores=4`. Si aparece `estado incompatible` o se pierde el KO, conservar ambos
+logs antes de reiniciar Cuphead y anotar dificultad, acción y ping.
+
+## Historial de pruebas de combate y menús en 0.12.11 y 0.12.12
 
 **Estado:** pendiente de prueba manual en dos equipos.
 

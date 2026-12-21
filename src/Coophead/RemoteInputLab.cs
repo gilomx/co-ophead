@@ -9,7 +9,7 @@ namespace Coophead
     internal static class RemoteInputLab
     {
         private const uint SimulatedLatencyFrames = 3;
-        private const uint ModVersionToken = 0x001212;
+        private const uint ModVersionToken = 0x001213;
         // AirGPU/RDP puede entregar frames en ráfagas al cambiar de ventana.
         // Un hold de 1.25 s pausaba la partida varias veces por un microcorte.
         private const float PeerStallSeconds = 3f;
@@ -283,6 +283,16 @@ namespace Coophead
             sessionHoldState != SessionHoldState.None;
         public static bool SceneTransitionActive => Enabled && sceneTransitionActive;
         internal static uint CurrentSceneEpoch => currentSceneEpoch;
+
+        private static bool LoadingSlime => SceneTransitionActive &&
+            sceneTransitionTarget == SlimeFightPolicy.SceneName;
+
+        internal static void RestoreSlimeTransitionMode()
+        {
+            if (LoadingSlime)
+                Level.SetCurrentMode((Level.Mode)sceneTransitionDifficulty);
+        }
+
         public static bool IsClientReadyForLoadGate(string sceneName)
         {
             if (IsClientSession && sceneTransitionActive &&
@@ -2464,7 +2474,8 @@ namespace Coophead
                         (sessionHoldState != SessionHoldState.None ? 8 : 0) |
                         (sessionHoldState == SessionHoldState.Resuming ? 16 : 0) |
                         (LevelLoadGate.ReleaseAnnounced ? 32 : 0)),
-                    Difficulty = (byte)Level.CurrentMode,
+                    Difficulty = LoadingSlime ?
+                        sceneTransitionDifficulty : (byte)Level.CurrentMode,
                     ResumeSeconds = sessionHoldState == SessionHoldState.Resuming ?
                         (byte)Mathf.Clamp(SessionResumeSeconds, 0, 255) : (byte)0,
                     CurrentMap = hasActiveSave ? (int)data.CurrentMap : -1,
