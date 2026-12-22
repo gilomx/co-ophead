@@ -47,5 +47,9 @@ namespace Coophead.Transport
         public uint PlayerOneSuperActionSequence;
         public uint PlayerTwoSuperActionSequence;
         public uint StateSessionNonce;
+        // Último control de P2 aplicado por la física del host y sesión de origen.
+        // Ambos a cero si aún no se ha aplicado ningún control de Goopy.
+        public uint PlayerTwoAppliedInputTick;
+        public uint PlayerTwoInputSessionNonce;
     }
 }

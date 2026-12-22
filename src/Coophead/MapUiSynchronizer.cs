@@ -150,6 +150,10 @@ namespace Coophead
             RemoteInputLab.IsClientSession && clientOpen &&
             clientKind != UiStateKind.None;
 
+        internal static bool HostModalVisible =>
+            RemoteInputLab.IsHostSession && hasLastSent &&
+            (lastSent.Flags & UiStateFlags.Open) != 0;
+
         internal static bool ClientMirroredPauseActive =>
             ClientModalVisible && clientKind == UiStateKind.Pause;
 

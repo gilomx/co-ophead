@@ -15,6 +15,7 @@ namespace Coophead.Transport
         public const byte GoodbyeAck = 14;
         public const byte UiStateAck = 16;
         public const int PacketSize = 10;
+        private const byte LegacyProtocolVersion = 14;
 
         public static byte[] Encode(byte type, uint value)
         {
@@ -33,11 +34,7 @@ namespace Coophead.Transport
         {
             type = 0;
             value = 0;
-            if (packet == null || packet.Length != PacketSize)
-                return false;
-            if (packet[0] != 'C' || packet[1] != 'O' || packet[2] != 'O' || packet[3] != 'P')
-                return false;
-            if (packet[4] != InputFramePacketCodec.ProtocolVersion)
+            if (!HasHeader(packet, InputFramePacketCodec.ProtocolVersion))
                 return false;
 
             type = packet[5];
@@ -46,6 +43,26 @@ namespace Coophead.Transport
                 type == Pong || type == Reject || type == SceneAck ||
                 type == ContextAck || type == Goodbye || type == GoodbyeAck ||
                 type == UiStateAck;
+        }
+
+        // Las dos builds 0.12.13 solo reconocen un rechazo en el formato v14.
+        // No admitimos sus controles en el decodificador de la sesión actual.
+        public static bool TryRejectLegacyHello(byte[] packet, uint versionToken,
+            out byte[] rejection)
+        {
+            rejection = null;
+            if (!HasHeader(packet, LegacyProtocolVersion) || packet[5] != Hello)
+                return false;
+            rejection = Encode(Reject, versionToken);
+            rejection[4] = LegacyProtocolVersion;
+            return true;
+        }
+
+        private static bool HasHeader(byte[] packet, byte protocol)
+        {
+            return packet != null && packet.Length == PacketSize &&
+                packet[0] == 'C' && packet[1] == 'O' &&
+                packet[2] == 'O' && packet[3] == 'P' && packet[4] == protocol;
         }
 
         private static void WriteUInt32(byte[] buffer, int offset, uint value)

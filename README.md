@@ -4,22 +4,30 @@ Experimento de multijugador cooperativo nativo para **Cuphead en Windows/Steam**
 En lugar de transmitir video como Steam Remote Play, cada equipo ejecuta su propia
 copia del juego y el mod intercambia entradas y una cantidad pequeña de estado.
 
-## Prueba de Goopy en las tres dificultades
+## Prueba integrada de Goopy
 
-**[Co-ophead 0.12.13 para Windows x64](releases/Coophead-0.12.13-Windows-x64-PRUEBA-GOOPY.zip)**
+**[Descargar Co-ophead 0.12.14 para Windows x64](releases/Coophead-0.12.14-Windows-x64-PRUEBA-INTEGRADA.zip)**
 
-Es un paquete universal: el host y el invitado instalan exactamente el mismo ZIP.
-Ya incluye BepInEx 5.4.23.4, Co-ophead y la configuración P2P; no requiere VPN,
+Esta versión combina los menús y las tres dificultades de `main` con las mejoras
+de movimiento, daño y reanimación de Brasil. Recupera hasta dos controles perdidos
+consecutivos en Goopy. El host revisa los impactos y confirma cada reanimación.
+Consulta los [cambios de integración](docs/INTEGRACION_MAIN_BRASIL.md).
+
+Usa el mismo archivo en ambos equipos. La 0.12.14 usa el protocolo 15 y es
+incompatible con las dos variantes de la 0.12.13.
+
+El paquete incluye BepInEx 5.4.23.4, Co-ophead y la configuración P2P. No requiere VPN,
 abrir puertos ni instalar programas adicionales.
 
 El anfitrión elige **Simple**, **Normal** o **Experto** en la entrada de Goopy.
 Experto debe estar desbloqueado en la partida del anfitrión. Los dos jugadores
-deben usar la misma versión del mod.
+usan Lanzaguisantes sin secundaria, súper equipado ni amuleto. El EX sigue disponible.
 
-1. Cada jugador extrae el contenido del ZIP en la carpeta que contiene `Cuphead.exe`.
+1. Con Cuphead cerrado, cada jugador extrae el contenido del ZIP en la carpeta que contiene `Cuphead.exe`.
 2. Ambos abren Cuphead y seleccionan **CO-OPHEAD** en el primer menú.
 3. Uno selecciona **Crear partida** y comparte el código de seis caracteres.
 4. El otro escribe el código y selecciona **Unirse**.
+5. El host selecciona **Empezar**, abre su partida y elige la dificultad de Goopy.
 
 Esta es una compilación preliminar. La conexión es directa entre ambos equipos y
 puede fallar cuando alguna red usa NAT simétrico o CGNAT; todavía no hay relay de
@@ -58,7 +66,7 @@ dificultad. Consulta los [pasos y resultados esperados](docs/PENDING_TESTS.md).
 
 ## Estado
 
-En `0.12.13` ambos equipos fijan la dificultad de Goopy antes de que Cuphead cree
+En `0.12.14` ambos equipos fijan la dificultad de Goopy antes de que Cuphead cree
 el combate. En Simple se respeta el cambio de ritmo de la forma pequeña y el KO
 sin lápida. En Normal y Experto la lápida usa la velocidad de cada dificultad.
 El invitado descarta estados de otro intento o con una vida máxima distinta.
@@ -71,12 +79,9 @@ pausa ambos juegos si uno deja de enviar frames, con reanudación coordinada en 
 segundos. La prueba vuelve al comportamiento normal de Cuphead: al perder el foco el
 juego deja de ejecutarse en segundo plano y no se aplica ningún filtro experimental.
 
-El invitado anuncia el equipamiento de su Player One local y el host lo usa como
-loadout temporal de Player Two: arma primaria/secundaria, súper, amuleto y vida
-máxima coinciden en ambas PCs. El host también transmite su propio loadout al
-invitado. Estos overlays no modifican los objetos del save y desaparecen al cerrar
-la sesión. El lobby no habilita **EMPEZAR** hasta recibir el equipamiento del
-invitado, y cada carga coordinada espera el contexto de la misma transición.
+El equipo básico es temporal. El menú permite verlo y bloquea los cambios.
+**EMPEZAR** queda disponible al conectar y cada carga coordinada espera
+el contexto de la misma transición.
 
 La entrada a niveles y las colisiones del mapa pertenecen al host. En el invitado,
 Player One se representa desde un buffer corto y Player Two responde inmediatamente
@@ -88,7 +93,7 @@ pueda procesarlas.
 La entrada física del invitado se lee sólo desde su perfil local de Player One y se
 convierte a acciones semánticas antes de enviarse. Ya no se suman Player One, Player
 Two y teclas fijas. Los globos muestran el binding real en el invitado y un indicador
-`P2` en el host cuando no existe un binding físico local. La revive de Goopy sigue el
+`P2` en el host cuando no existe un binding físico local. La reanimación en Goopy sigue el
 `PlayerDeathEffect` nativo una sola vez, por lo que el fantasma puede terminar su
 animación y destruirse correctamente.
 
@@ -126,10 +131,7 @@ progreso local mientras está conectado: Co-ophead bloquea las rutas nativas de 
 y restaura al salir una copia en memoria de cada slot prestado. Cuphead asigna
 automáticamente al segundo jugador el personaje opuesto al primero, evitando personajes
 duplicados.
-Como todavía no existe un selector de save para el invitado, el mod toma el
-loadout de Player One del slot local que Cuphead tenga activo al pulsar **UNIRSE**
-(normalmente el primer slot) y lo presta temporalmente a Player Two. El catálogo,
-las victorias y el mapa continúan siendo los del save autoritativo del host.
+Los desbloqueos, las victorias y el mapa siguen bajo la autoridad del save del host.
 En este MVP todavía no se copia el contenido completo del save. El host decide
 movimiento, colisiones y entrada a niveles, pero el invitado aún puede ver elementos
 del mapa distintos si su progreso local no coincide. La copia temporal del progreso
@@ -146,12 +148,12 @@ Define `CUPHEAD_PATH` como propiedad de MSBuild o copia
 tu instalación de Cuphead.
 
 Para probar manualmente, copia `src/Coophead/bin/Debug/net35/Coophead.dll` a
-`Cuphead/BepInEx/plugins/Coophead/`, inicia el juego y busca `Co-ophead 0.12.13
+`Cuphead/BepInEx/plugins/Coophead/`, inicia el juego y busca `Co-ophead 0.12.14
 cargado` en `BepInEx/LogOutput.log`.
 
 ### Remote Input Lab
 
-La versión de desarrollo `0.12.13` puede crear y controlar localmente a Player Two sin un segundo
+La versión de desarrollo `0.12.14` puede crear y controlar localmente a Player Two sin un segundo
 mando. Pulsa `F8` desde el título y después entra normalmente a una partida guardada.
 Cuphead creará a ambos jugadores al cargar el mapa:
 

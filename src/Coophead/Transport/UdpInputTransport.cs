@@ -13,6 +13,7 @@ namespace Coophead.Transport
         private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
         private const int GoodbyeBurstCount = 3;
         private const int GoodbyeMaxAttempts = 6;
+        private const string IncompatibleClientStatus = "cliente rechazado: versión incompatible";
         private readonly Socket socket;
         private readonly bool host;
         private readonly EndPoint configuredTarget;
@@ -24,10 +25,13 @@ namespace Coophead.Transport
         private readonly Queue<BossStateSnapshot> receivedBossStates = new Queue<BossStateSnapshot>();
         private readonly HashSet<uint> retiredInputSessionNonces = new HashSet<uint>();
         private readonly HashSet<uint> retiredStateSessionNonces = new HashSet<uint>();
+        private readonly RedundantInputPacketCodec inputCodec = new RedundantInputPacketCodec();
+        private readonly InputFrame[] decodedInputs = new InputFrame[RedundantInputPacketCodec.MaxFrames];
         private readonly byte[] receiveBuffer = new byte[2048];
         private EndPoint peer;
         private InputButtons lastReceivedHeld;
         private uint lastReceivedTick;
+        private bool hasReceivedTick;
         private uint lastReceivedInputSessionNonce;
         private uint lastReceivedStateSessionNonce;
         private DateTime lastHelloSentUtc;
@@ -79,6 +83,8 @@ namespace Coophead.Transport
         public bool PeerDisconnected { get; private set; }
         public TransportDisconnectReason PeerDisconnectReason { get; private set; }
         public int PingMilliseconds { get; private set; }
+        public long RecoveredInputFrames { get; private set; }
+        public int MaxInputTickGap { get; private set; }
         public int EstimatedPacketLossPercent
         {
             get
@@ -128,27 +134,9 @@ namespace Coophead.Transport
 
         public void Reset()
         {
-            receivedFrames.Clear();
-            receivedScenes.Clear();
-            receivedContexts.Clear();
-            receivedPlayerStates.Clear();
-            receivedBossStates.Clear();
-            lastReceivedHeld = InputButtons.None;
-            lastReceivedTick = 0;
-            RetireCurrentInputSessionNonce();
-            RetireCurrentStateSessionNonce();
-            PingMilliseconds = -1;
+            ClearSessionPackets();
             lastReceivedSceneSequence = 0;
             lastReceivedContextSequence = 0;
-            lastReceivedUiStateSequence = 0;
-            receivedUiState = default(UiStateSnapshot);
-            hasReceivedUiState = false;
-            pendingUiState = default(UiStateSnapshot);
-            hasPendingUiState = false;
-            lastReceivedPlayerStateTick = 0;
-            lastReceivedBossStateTick = 0;
-            receivedRealtimePackets = 0;
-            estimatedMissingRealtimePackets = 0;
             terminalPeer = null;
             terminalDisconnect = false;
             localDisconnectPending = false;
@@ -216,7 +204,7 @@ namespace Coophead.Transport
         public void Send(InputFrame frame)
         {
             if (!host && IsConnected)
-                SendPacket(InputFramePacketCodec.Encode(frame), peer);
+                SendPacket(inputCodec.Encode(frame), peer);
         }
 
         public void RequestDisconnect(TransportDisconnectReason reason)
@@ -401,6 +389,14 @@ namespace Coophead.Transport
                 HandleControl(type, value, sender, now);
                 return;
             }
+            byte[] rejection;
+            if (host && configuredTarget == null && !IsConnected && !terminalDisconnect &&
+                LanControlPacketCodec.TryRejectLegacyHello(packet, versionToken, out rejection))
+            {
+                SendPacket(rejection, sender);
+                Status = IncompatibleClientStatus;
+                return;
+            }
             SceneCommand sceneCommand;
             if (LanScenePacketCodec.TryDecode(packet, out sceneCommand))
             {
@@ -486,20 +482,31 @@ namespace Coophead.Transport
             }
             if (!host || !IsConnected || !SameEndpoint(sender, peer))
                 return;
-            InputFrame frame;
-            if (!InputFramePacketCodec.TryDecode(packet, out frame))
+            var count = inputCodec.Decode(packet, decodedInputs);
+            if (count == 0)
                 return;
-            if (!TryActivateInputSessionNonce(frame.InputSessionNonce))
+            var latest = decodedInputs[count - 1];
+            if (!TryActivateInputSessionNonce(latest.InputSessionNonce))
                 return;
-            if (frame.Tick <= lastReceivedTick && lastReceivedTick != 0)
+            if (hasReceivedTick && unchecked((int)(latest.Tick - lastReceivedTick)) <= 0)
                 return;
-            frame.Pressed |= frame.Held & ~lastReceivedHeld;
-            frame.Released |= lastReceivedHeld & ~frame.Held;
-            RecordInputPacket(frame.Tick);
-            lastReceivedHeld = frame.Held;
-            lastReceivedTick = frame.Tick;
+            // La pérdida se estima por datagrama, antes de recuperar muestras.
+            RecordInputPacket(latest.Tick);
             lastPacketReceivedUtc = now;
-            receivedFrames.Enqueue(frame);
+            for (var i = 0; i < count; i++)
+            {
+                var frame = decodedInputs[i];
+                if (hasReceivedTick && unchecked((int)(frame.Tick - lastReceivedTick)) <= 0)
+                    continue;
+                if (i < count - 1)
+                    RecoveredInputFrames++;
+                frame.Pressed |= frame.Held & ~lastReceivedHeld;
+                frame.Released |= lastReceivedHeld & ~frame.Held;
+                lastReceivedHeld = frame.Held;
+                lastReceivedTick = frame.Tick;
+                hasReceivedTick = true;
+                receivedFrames.Enqueue(frame);
+            }
         }
 
         private void HandleControl(byte type, uint value, EndPoint sender, DateTime now)
@@ -537,7 +544,8 @@ namespace Coophead.Transport
                 if (value != versionToken)
                 {
                     SendControl(LanControlPacketCodec.Reject, versionToken, sender);
-                    Status = "cliente rechazado: versión incompatible";
+                    if (!IsConnected)
+                        Status = IncompatibleClientStatus;
                     return;
                 }
                 peer = sender;
@@ -558,10 +566,10 @@ namespace Coophead.Transport
                 Status = "conectado al host";
                 return;
             }
-            if (!host && type == LanControlPacketCodec.Reject && SameEndpoint(sender, configuredTarget))
+            if (!host && !IsConnected && type == LanControlPacketCodec.Reject &&
+                SameEndpoint(sender, configuredTarget))
             {
                 Status = "rechazado: versión incompatible";
-                IsConnected = false;
                 return;
             }
             if (IsConnected && type == LanControlPacketCodec.Ping && SameEndpoint(sender, peer))
@@ -606,17 +614,26 @@ namespace Coophead.Transport
         {
             IsConnected = false;
             peer = null;
-            lastReceivedHeld = InputButtons.None;
-            lastReceivedTick = 0;
+            ClearSessionPackets();
+            Status = status;
+        }
+
+        private void ClearSessionPackets()
+        {
+            ResetInputHistory();
             RetireCurrentInputSessionNonce();
             RetireCurrentStateSessionNonce();
-            receivedFrames.Clear();
             receivedScenes.Clear();
             receivedContexts.Clear();
             receivedPlayerStates.Clear();
             receivedBossStates.Clear();
             receivedUiState = default(UiStateSnapshot);
             hasReceivedUiState = false;
+            // Cancelar reintentos pendientes sin reutilizar las secuencias de sus ACK.
+            pendingScene = default(SceneCommand);
+            hasPendingScene = false;
+            pendingContext = default(SessionContext);
+            hasPendingContext = false;
             pendingUiState = default(UiStateSnapshot);
             hasPendingUiState = false;
             PingMilliseconds = -1;
@@ -625,7 +642,6 @@ namespace Coophead.Transport
             lastReceivedUiStateSequence = 0;
             receivedRealtimePackets = 0;
             estimatedMissingRealtimePackets = 0;
-            Status = status;
         }
 
         private void UpdatePendingDisconnect(DateTime now)
@@ -666,25 +682,34 @@ namespace Coophead.Transport
                 TransportDisconnectReason.Normal;
         }
 
+        private void ResetInputHistory()
+        {
+            inputCodec.Reset();
+            lastReceivedTick = 0;
+            hasReceivedTick = false;
+            lastReceivedHeld = InputButtons.None;
+            receivedFrames.Clear();
+            RecoveredInputFrames = 0;
+            MaxInputTickGap = 0;
+        }
+
         private bool TryActivateInputSessionNonce(uint nonce)
         {
-            if (nonce == 0 || nonce == lastReceivedInputSessionNonce)
+            if (nonce == lastReceivedInputSessionNonce)
                 return true;
-            if (retiredInputSessionNonces.Contains(nonce))
+            if (nonce == 0 || retiredInputSessionNonces.Contains(nonce))
                 return false;
             RetireCurrentInputSessionNonce();
             lastReceivedInputSessionNonce = nonce;
-            lastReceivedTick = 0;
-            lastReceivedHeld = InputButtons.None;
-            receivedFrames.Clear();
+            ResetInputHistory();
             return true;
         }
 
         private bool TryActivateStateSessionNonce(uint nonce)
         {
-            if (nonce == 0 || nonce == lastReceivedStateSessionNonce)
+            if (nonce == lastReceivedStateSessionNonce)
                 return true;
-            if (retiredStateSessionNonces.Contains(nonce))
+            if (nonce == 0 || retiredStateSessionNonces.Contains(nonce))
                 return false;
             RetireCurrentStateSessionNonce();
             lastReceivedStateSessionNonce = nonce;
@@ -714,11 +739,14 @@ namespace Coophead.Transport
 
         private void RecordInputPacket(uint tick)
         {
-            if (lastReceivedTick != 0)
+            if (hasReceivedTick)
             {
                 var gap = unchecked((int)(tick - lastReceivedTick));
                 if (gap > 1)
+                {
                     estimatedMissingRealtimePackets += gap - 1;
+                    MaxInputTickGap = Math.Max(MaxInputTickGap, gap - 1);
+                }
             }
             receivedRealtimePackets++;
         }

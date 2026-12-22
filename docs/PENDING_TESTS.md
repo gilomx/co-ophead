@@ -1,20 +1,29 @@
-# Prueba 0.12.13 de Goopy en Simple, Normal y Experto
+# Prueba de Co-ophead 0.12.14 en dos PC
 
-**Pendiente de validación en dos equipos.** Instalar el
-[mismo ZIP](../releases/Coophead-0.12.13-Windows-x64-PRUEBA-GOOPY.zip) en ambos.
-La sesión conserva el protocolo 14 y usa un identificador de versión nuevo.
-El anfitrión necesita una partida con Experto desbloqueado.
+**Pendiente de validación en partida real.** Con Cuphead cerrado, instalar el
+[mismo paquete de Windows x64](../releases/Coophead-0.12.14-Windows-x64-PRUEBA-INTEGRADA.zip)
+en ambas computadoras. El registro de cada una debe mostrar `Co-ophead 0.12.14 cargado`.
+No mezclar con los ZIP 0.12.13. Mantener `RunInBackground = false` y
+`BlockLocalInputWhenUnfocused = false`.
 
-1. En la entrada de Goopy, cambiar varias veces la selección y confirmar Simple.
-   Comprobar que el invitado ve la misma opción. Si es posible, usar un invitado
-   que aún tenga Experto bloqueado en su partida local.
-2. En cada dificultad, perder y reintentar. Confirmar que el combate reinicia con
-   la vida y forma correctas. Después, ganar y comprobar que ambos llegan una sola
-   vez a los resultados y vuelven al mapa.
-3. Probar Experto y después Normal en la misma sesión. Revisar especialmente el
-   cambio de dirección de la lápida, el frenado antes de caer y el daño a Player Two.
-4. Volver a Simple después de jugar con lápida. Dar el último golpe mientras
-   Goopy salta y comprobar que la caída y el KO coinciden en ambas pantallas.
+## Sala, equipo y menús
+
+1. Crear una sala P2P y unirse con el código de seis caracteres. Comprobar que
+   **EMPEZAR** aparece al conectar. El anfitrión elige su partida.
+2. Abrir el equipo desde el mapa. Ambos jugadores deben ver Lanzaguisantes
+   sin arma secundaria, súper equipado ni amuleto. Intentar cambiarlo.
+   En combate normal sin bonificadores deben iniciar con 3 HP y poder usar EX.
+3. Iniciar un diálogo desde P2 y probar las entradas de nivel y dificultad.
+   Verificar que ambos ven la misma selección y que confirmar avanza una sola vez.
+4. Pausar desde P2 durante el combate. Confirmar que el anfitrión controla
+   la selección y que el juego se detiene en las dos pantallas. Pulsar salto,
+   dash y EX durante la pausa. Al reanudar, verificar que no se ejecuten acciones
+   acumuladas ni se descuenten cartas.
+
+## Simple → Experto → Normal → Simple
+
+El anfitrión necesita una partida con Experto desbloqueado. Si se puede, usar
+un invitado que aún lo tenga bloqueado en su partida local.
 
 | Dificultad | Modo y vida máxima en el log del invitado | Fases y formas esperadas |
 | --- | --- | --- |
@@ -27,93 +36,62 @@ a la animación. Durante la caída de la lápida es normal ver `actores=6` antes
 `actores=4`. Si aparece `estado incompatible` o se pierde el KO, conservar ambos
 logs antes de reiniciar Cuphead y anotar dificultad, acción y ping.
 
-## Historial de pruebas de combate y menús en 0.12.11 y 0.12.12
+En cada dificultad, perder, elegir **RETRY** y comprobar la vida y la forma
+inicial. Ganar y verificar un único KO, una pantalla de resultados y el regreso
+al mismo mapa. En Simple, intentar dar el golpe final durante un salto.
 
-**Estado:** pendiente de prueba manual en dos equipos.
+## Prueba recomendada con Brasil
 
-Primero usar en ambos extremos exactamente:
+1. Conectar desde **CO-OPHEAD** y entrar a Goopy en dificultad normal. Anotar
+   el ping y quién es el invitado. Mantener ambas ventanas activas.
+2. Durante la primera fase, el invitado corre, invierte dirección varias veces y
+   encadena salto y dash. Revisar en ambas PCs si se frena sin motivo, vuelve a
+   un lugar anterior, omite una acción o la repite.
+3. Esquivar un aterrizaje hacia afuera en el último momento. Luego dejar que
+   Goopy golpee a P2 mientras está quieto. El segundo contacto debe quitar
+   exactamente una vida en ambas PCs. Comparar la dirección del retroceso y
+   comprobar que al recuperar el control no haya un segundo tirón.
+4. Repetir contra Goopy grande y la lápida. El dash básico que atraviesa al jefe
+   puede recibir daño. Probar un EX, una reanimación y un reintento.
+5. Intercambiar roles y repetir. Si algo falla, conservar los dos archivos
+   `BepInEx/LogOutput.log` antes de volver a abrir el juego. Anotar fase, acción
+   y vidas antes y después. Con el launcher el registro está en
+   `%LOCALAPPDATA%/CupheadModLauncher/runtime/game/BepInEx/LogOutput.log`.
 
-- `releases/Coophead-0.12.11-Windows-x64-PRUEBA-NORMAL.zip`
-- `RunInBackground = false`
-- `BlockLocalInputWhenUnfocused = false`
+En el host, `[GoopySync]` registra la revisión de contactos, el mayor intervalo
+entre entregas de controles, el tamaño máximo de ráfaga y los controles recuperados.
+En el invitado, `[StateSync] errorP2` registra la mayor diferencia de posición
+entre muestras del mismo control durante la pelea. Un cero también puede significar
+que aún no hubo muestras comparables.
 
-No mezclar esta versión con una anterior: el token de `0.12.11` rechazará la conexión
-para evitar una sala que parezca unida pero use reglas de sincronización diferentes.
+## Reanimación en Goopy
 
-Guardar ambos logs antes de reemplazarla. Después instalar, también en los dos equipos:
+Probar el parry con ambos jugadores y repetir cerca del KO. Si es posible,
+comparar una partida de baja latencia con una cercana a 285 ms.
 
-- `releases/Coophead-0.12.12-Windows-x64-PRUEBA-MENUS.zip`
-- `RunInBackground = false`
-- `BlockLocalInputWhenUnfocused = false`
+1. Dejar morir al invitado y hacer parry al alma en cuanto aparezca. Ambas
+   pantallas deben mostrar una sola alma, una sola salida y el mismo jugador
+   recuperando el control con 1 HP. Comprobar que el rebote no se corta.
+2. Repetir en la misma pelea, esta vez esperando a que el alma suba. Repetir
+   con los roles invertidos y, si es posible, con ping alto.
+3. Probar la recuperación de vida fuera de pantalla cuando el compañero pueda
+   cederla. Revisar que se descuente una sola vida y el personaje vuelva a escena.
+4. Si falla, guardar el registro del invitado y anotar si hubo dos almas a la vez
+   o si la misma animación volvió a empezar. Revisar las entradas `[BossSync]`
+   y cualquier aviso `Alma duplicada retirada`.
 
-`0.12.12` usa protocolo 14 y token propio; tampoco se puede mezclar con 0.12.11.
+## Desconexión y nuevos intentos
 
-## Regresiones específicas de 0.12.12
+- Provocar una desconexión o reintento con un menú abierto y volver a conectar.
+  Verificar que no reaparezcan diálogos, almas, daño ni acciones anteriores.
+- Cerrar la sesión y cargar una partida local. Cada jugador debe conservar el
+  equipamiento de su partida. Revisar también las monedas y la posición del invitado.
+  Si el invitado sale en pleno combate, el host puede conservar el equipo de
+  prueba hasta recargar.
+- Conservar ambos registros antes de reiniciar. Anotar rol, ping, dificultad,
+  fase, acción y vidas antes y después de la primera diferencia.
 
-1. Probar por separado, cuando estén disponibles, las tres variantes nativas de
-   entrada (`MapBasic`, `MapConfirm` y `MapDifficulty`). En Goopy, el host decide y
-   controla dificultad; el invitado debe ver la misma opción y el cierre antes de cargar.
-2. Frente a esa entrada, el invitado debe ver sólo su globo/binding aplicable, nunca
-   los dos globos con Z. El host sí debe ver el aviso de Player Two (`P2` si no hay
-   binding físico local).
-3. Abrir un diálogo del mapa con Player Two. Ambos deben ver el mismo texto, opciones
-   y cursor. Confirmar/cancelar sólo debe avanzar una vez y ambos deben cerrar juntos.
-4. Pausar dentro de un nivel desde el invitado. El host abre y controla la pausa base;
-   el invitado la ve con la misma selección y su juego queda realmente congelado.
-   Al cerrar, movimiento, simulación y audio deben reanudarse en ambas PCs.
-5. Con una UI abierta, provocar una transición/retry y después una desconexión y
-   reconexión. Ningún menú o diálogo de la escena/sesión anterior debe reaparecer.
-6. Si la conexión ya tiene ping alto o pérdida, anotar los valores mostrados por F6
-   y repetir menú, diálogo y pausa. Un estado cerrado nunca debe reaparecer; si no se
-   dispone de una red limitada, dejar esta variante anotada como no ejecutada.
-7. Confirmar que equipamiento, KO, `scene_win`, calificación y regreso al mapa siguen
-   funcionando igual que en 0.12.11.
-8. Guardar los dos `LogOutput.log` antes de volver a abrir Cuphead.
-
-Esta versión todavía no refleja Options/Achievements dentro de pausa, pausa de
-cutscenes ni menús especiales de DLC/notificaciones. Esos casos no cuentan como
-regresión de este ZIP, pero deben anotarse para la siguiente ronda.
-
-## Regresiones específicas de 0.12.11
-
-1. Completar Goopy con ambos jugadores vivos. Host e invitado deben cargar
-   `scene_win`, mostrar la calificación y volver al mismo mapa.
-2. Repetir dejando a Player One muerto y reviviéndolo cerca del KO. Al comenzar el
-   final ya no puede reaparecer suspendido ni aceptar movimiento; ambos equipos deben
-   avanzar al resultado una sola vez.
-3. En el mapa, caminar en círculos y cambiar de dirección con Player Two. En el
-   invitado la respuesta debe sentirse inmediata, sin patinar detrás del host. Al
-   soltar el control puede existir una corrección pequeña, nunca rebobinar una ruta.
-4. Abrir equipamiento desde el invitado. La pantalla debe aparecer en ambas PCs,
-   responder a sus controles y cerrar sin esperar indefinidamente a la otra tarjeta.
-5. Frente a una entrada de nivel, el invitado debe ver su binding local. El host debe
-   ver el binding si existe o el respaldo `P2`; el globo nunca debe quedar vacío.
-6. Guardar ambos logs. En el invitado debe aparecer `scene_win` cargada y no debe
-   aparecer `No se observó la generación de escena indicada por el host`.
-
-## Prueba específica del caso 5/3
-
-1. Antes de pulsar **UNIRSE**, equipar en Player One del invitado **Corazón doble**
-   y dejar al Player Two del save del host sin ese amuleto.
-2. Crear la sala. En el host no debe aparecer **EMPEZAR** hasta que el loadout del
-   invitado haya sido aceptado; normalmente tarda menos de un segundo.
-3. Entrar a Goopy. Player Two debe iniciar con cinco puntos de vida en ambas PCs,
-   y Player One debe mostrar en el invitado la misma vida/amuleto que tiene el host.
-4. Repetir con arma primaria, secundaria y súper distintos. Cambiar de arma y usar
-   EX debe producir la misma arma/animación en ambas PCs.
-5. Desconectar y abrir una partida local. Cada equipo debe recuperar su equipamiento
-   anterior; el loadout prestado no debe quedar escrito en ningún save. Comprobar
-   también que el contador de muertes, monedas y posición del invitado no cambiaron.
-6. Guardar los logs y comprobar en el invitado una línea
-   `[LoadoutSync] Vida máxima verificada en ambas PCs`. Si aparece
-   `La vida máxima local no coincide`, adjuntar los dos logs.
-
-Esta ronda usa el Player One del slot local activo del invitado como Player Two. El
-selector explícito de save del invitado sigue pendiente. Reliquia maldita/divina,
-Djimmi y el cambio de bomba en niveles de avión requieren pruebas separadas porque
-también dependen de progreso o inventario, no sólo del ID equipado.
-
-## Qué se debe probar
+## Regresiones adicionales
 
 1. Abrir el host y el invitado en equipos distintos. Al cambiar de ventana, Cuphead
    debe comportarse normalmente: no continúa ejecutando input en segundo plano y no
@@ -137,9 +115,9 @@ también dependen de progreso o inventario, no sólo del ID equipado.
    sus bindings reales, no teclas predeterminadas del mod.
 9. Hacer varios EX desde Player Two, incluyendo uno cerca de una transición o pausa.
    Deben verse tanto en el invitado como en el host y descontar una sola carta.
-10. Hacer EX/Super desde Player One. En el invitado deben verse la animación, sonido y
+10. Hacer EX desde Player One. En el invitado deben verse la animación, sonido y
    proyectil completos, no sólo el retroceso del personaje.
-11. Observar las tres fases de Goopy. El movimiento remoto puede llevar el retraso del
+11. Observar todas las fases de la dificultad elegida. El movimiento remoto puede llevar el retraso del
    ping, pero no debe frenarse a intervalos regulares ni teletransportarse en distancias
    pequeñas. Las transiciones de actor/fase sí pueden hacer una corrección inmediata.
 12. Matar a Player One y revivirlo desde Player Two. El fantasma debe reproducir una
@@ -163,7 +141,7 @@ contacto. Se considera fallo si:
 
 - el mapa o la selección de nivel divergen;
 - queda un menú de derrota sobre una partida reiniciada;
-- EX/Super no aparece, se ejecuta dos veces o descuenta dos cartas;
+- EX no aparece, se ejecuta dos veces o descuenta dos cartas;
 - Goopy avanza a cortes regulares o queda en una fase distinta;
 - un jugador conserva una posición, golpe o bloqueo diferente;
 - la sesión muestra conectada una versión incompatible.

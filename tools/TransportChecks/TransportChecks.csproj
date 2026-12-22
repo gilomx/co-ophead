@@ -21,8 +21,11 @@
     </Reference>
     <Compile Include="..\..\src\Coophead\InputFrame.cs" Link="InputFrame.cs" />
     <Compile Include="..\..\src\Coophead\SlimeFightPolicy.cs" Link="SlimeFightPolicy.cs" />
+    <Compile Include="..\..\src\Coophead\GoopyLatency.cs" Link="GoopyLatency.cs" />
+    <Compile Include="..\..\src\Coophead\GoopyLifeSync.cs" Link="GoopyLifeSync.cs" />
     <Compile Include="..\..\src\Coophead\Transport\IInputFrameTransport.cs" Link="IInputFrameTransport.cs" />
     <Compile Include="..\..\src\Coophead\Transport\InputFramePacketCodec.cs" Link="InputFramePacketCodec.cs" />
+    <Compile Include="..\..\src\Coophead\Transport\RedundantInputPacketCodec.cs" Link="RedundantInputPacketCodec.cs" />
     <Compile Include="..\..\src\Coophead\Transport\LanControlPacketCodec.cs" Link="LanControlPacketCodec.cs" />
     <Compile Include="..\..\src\Coophead\Transport\LanScenePacketCodec.cs" Link="LanScenePacketCodec.cs" />
     <Compile Include="..\..\src\Coophead\Transport\SceneCommand.cs" Link="SceneCommand.cs" />

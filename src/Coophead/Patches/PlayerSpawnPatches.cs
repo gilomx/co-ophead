@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 
 namespace Coophead.Patches
@@ -12,6 +14,29 @@ namespace Coophead.Patches
             if (RemoteInputLab.TryGetSessionLoadout(player,
                 out sessionLoadout))
                 __result = sessionLoadout;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class SessionEquipmentChangePatch
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            var methods = new[]
+            {
+                AccessTools.Method(typeof(MapEquipUICardBackSelect), "Accept"),
+                AccessTools.Method(typeof(MapEquipUICardBackSelect), "Unequip"),
+                AccessTools.Method(typeof(MapEquipUICardFront), "Unequip"),
+                AccessTools.Method(typeof(PlanePlayerWeaponManager), "HandleWeaponSwitch"),
+            };
+            foreach (var method in methods)
+                if (method != null)
+                    yield return method;
+        }
+
+        private static bool Prefix()
+        {
+            return !RemoteInputLab.UsesBasicSessionLoadout;
         }
     }
 

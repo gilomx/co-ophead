@@ -287,10 +287,10 @@ namespace Coophead
                 plugin.HideFallbackOnlineWindow();
 
             if (RemoteInputLab.IsHostSession)
-                page = RemoteInputLab.LoadoutHandshakeReady ?
+                page = RemoteInputLab.IsConnected ?
                     Page.HostReady : Page.HostWaiting;
             else if (RemoteInputLab.IsClientSession)
-                page = RemoteInputLab.LoadoutHandshakeReady ?
+                page = RemoteInputLab.IsConnected ?
                     Page.GuestWaiting : Page.GuestJoining;
             else
                 page = Page.Root;
@@ -473,10 +473,10 @@ namespace Coophead
         {
             Page desired;
             if (RemoteInputLab.IsHostSession)
-                desired = RemoteInputLab.LoadoutHandshakeReady ?
+                desired = RemoteInputLab.IsConnected ?
                     Page.HostReady : Page.HostWaiting;
             else if (RemoteInputLab.IsClientSession)
-                desired = RemoteInputLab.LoadoutHandshakeReady ?
+                desired = RemoteInputLab.IsConnected ?
                     Page.GuestWaiting : Page.GuestJoining;
             else
             {

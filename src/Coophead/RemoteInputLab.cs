@@ -9,7 +9,7 @@ namespace Coophead
     internal static class RemoteInputLab
     {
         private const uint SimulatedLatencyFrames = 3;
-        private const uint ModVersionToken = 0x001213;
+        private const uint ModVersionToken = 0x001214;
         // AirGPU/RDP puede entregar frames en ráfagas al cambiar de ventana.
         // Un hold de 1.25 s pausaba la partida varias veces por un microcorte.
         private const float PeerStallSeconds = 3f;
@@ -29,9 +29,8 @@ namespace Coophead
         private const float RemoteStateInterpolationDelaySeconds = 0.075f;
         private const float RemoteStateNominalIntervalSeconds = 1f / 60f;
         private const int RemoteStateBufferCapacity = 24;
-        private const InputButtons FixedGameplayButtons = InputButtons.Jump |
-            InputButtons.Shoot | InputButtons.Super | InputButtons.SwitchWeapon |
-            InputButtons.Lock | InputButtons.Dash;
+        private const InputButtons FixedGameplayButtons = InputFrame.GameplayButtons;
+        private static InputButtons heldDuringMenu;
         private const InputButtons ClientMapEquipUiButtons =
             InputButtons.Accept | InputButtons.Cancel | InputButtons.EquipMenu |
             InputButtons.Swap | InputButtons.MenuUp | InputButtons.MenuLeft |
@@ -159,20 +158,16 @@ namespace Coophead
         private static uint lastRemoteInputSessionNonce;
         private static uint localStateSessionNonce;
         private static uint lastRemoteStateSessionNonce;
-        private static PlayerLoadoutSnapshot localGuestLoadout;
-        private static uint localGuestLoadoutRevision;
-        private static bool hasLocalGuestLoadout;
-        private static PlayerLoadoutSnapshot remoteGuestLoadout;
-        private static uint remoteGuestLoadoutRevision;
-        private static bool hasRemoteGuestLoadout;
-        private static PlayerData.PlayerLoadouts.PlayerLoadout
-            hostPlayerTwoLoadoutOverlay;
-        private static PlayerData.PlayerLoadouts.PlayerLoadout
-            clientPlayerOneLoadoutOverlay;
-        private static PlayerData.PlayerLoadouts.PlayerLoadout
-            clientPlayerTwoLoadoutOverlay;
-        private static bool hasClientPlayerOneLoadoutOverlay;
-        private static bool hasClientPlayerTwoLoadoutOverlay;
+        private static readonly PlayerLoadoutSnapshot BasicSessionLoadout =
+            new PlayerLoadoutSnapshot
+            {
+                PrimaryWeapon = (int)Weapon.level_weapon_peashot,
+                SecondaryWeapon = (int)Weapon.None,
+                Super = (int)Super.None,
+                Charm = (int)Charm.None,
+            };
+        private static PlayerData.PlayerLoadouts.PlayerLoadout sessionPlayerOneLoadout;
+        private static PlayerData.PlayerLoadouts.PlayerLoadout sessionPlayerTwoLoadout;
         private static uint lastRemotePlayerTwoSuperRequestSequence;
         private static bool hasRemotePlayerTwoSuperRequestSequence;
         private static readonly System.Collections.Generic.Queue<PlayerTwoSuperRequest>
@@ -260,9 +255,7 @@ namespace Coophead
         public static bool IsHostSession => Enabled && IsHost;
         public static bool IsClientSession => Enabled && IsClient;
         public static bool IsConnected => Enabled && transport.IsConnected;
-        public static bool LoadoutHandshakeReady => IsConnected &&
-            (IsHost ? hasRemoteGuestLoadout :
-                (!IsClient || hasLocalGuestLoadout));
+        internal static bool UsesBasicSessionLoadout => IsHostSession || IsClientSession;
         public static bool ClientMapIsHostAuthoritative =>
             IsClientSession && transport.IsConnected && Map.Current != null;
         public static bool IsSamplingLocalInput => samplingLocalInput;
@@ -292,6 +285,12 @@ namespace Coophead
             if (LoadingSlime)
                 Level.SetCurrentMode((Level.Mode)sceneTransitionDifficulty);
         }
+
+        private static readonly GoopyMovementQueue goopyMovement = new GoopyMovementQueue();
+        private static InputFrame fixedGoopyInput;
+        internal static InputFrame CurrentPlayerTwoInput =>
+            fixedGoopyInput.GoopyTransitionId != 0 && Time.inFixedTimeStep ?
+            fixedGoopyInput : received;
 
         public static bool IsClientReadyForLoadGate(string sceneName)
         {
@@ -570,6 +569,7 @@ namespace Coophead
             RestoreClientContext();
             ResetSessionHoldState(true);
             Enabled = false;
+            ResetSessionLoadouts();
             localPhysicalInputNeedsRearm = false;
             localPhysicalInputRearmNotBeforeFrame = 0;
             ResetRemotePlayerState();
@@ -650,24 +650,38 @@ namespace Coophead
                 CaptureAndSendContext(false);
             if (IsHost)
             {
+                GoopyCombatSync.UpdateHost(transport);
                 CaptureHostPlayerOneInput();
                 CaptureAndSendPlayerState();
                 MapUiSynchronizer.CaptureAndSend(transport,
                     localStateSessionNonce, currentSceneEpoch, false);
             }
 
+            var menuOpen = MapUiSynchronizer.ClientModalVisible ||
+                MapUiSynchronizer.HostModalVisible;
+            if (menuOpen)
+            {
+                // La pausa puede detener FixedUpdate. Vaciar aquí las acciones
+                // pendientes, sin tocar las confirmaciones de EX ya consumidos.
+                ResetPlayerTwoEdges();
+                // Sin un datagrama nuevo, el frame almacenado ya puede estar
+                // filtrado. Solo una muestra física nueva confirma la suelta.
+                var cachedButtons = InputButtons.None;
+                received.FilterMenuControls(true, ref cachedButtons);
+                heldDuringMenu |= cachedButtons;
+                localPlayerTwoSuperDispatchQueue.Clear();
+                localPlayerTwoSuperRequestAdvertiseDeadline = 0f;
+                hostPendingPlayerTwoSuperRequests.Clear();
+                hostOfferedPlayerTwoSuperRequestSequence = 0;
+            }
             if (IsClient)
             {
                 if (transport.IsConnected)
                 {
-                    if (!hasLocalGuestLoadout)
-                        TryCaptureLocalGuestLoadout();
                     var sampled = SampleConfiguredPlayerInput();
                     sampled.Tick = sourceTick;
                     var physicalHeld = sampled.Held;
-                    var inputLocked = sessionHoldState != SessionHoldState.None ||
-                        SceneTransitionActive || LevelLoadGate.IsHoldingGameplay ||
-                        IsLevelIntroActive();
+                    var inputLocked = IsGameplayInputLocked();
                     if (inputLocked)
                     {
                         sampled.Horizontal = 0;
@@ -689,6 +703,7 @@ namespace Coophead
                     {
                         sampled.Pressed |= sampled.Held & ~previousHeld;
                         sampled.Released |= previousHeld & ~sampled.Held;
+                        sampled.FilterMenuControls(menuOpen, ref heldDuringMenu);
                         if ((sampled.Pressed & InputButtons.Super) != 0)
                         {
                             localPlayerTwoSuperRequestSequence++;
@@ -706,7 +721,8 @@ namespace Coophead
                             localPlayerTwoSuperRequestAdvertiseDeadline ?
                             localPlayerTwoSuperRequestSequence : 0;
                     sampled.InputSessionNonce = localInputSessionNonce;
-                    AttachLocalGuestLoadout(ref sampled);
+                    if (!inputLocked && !menuOpen)
+                        GoopyCombatSync.Sample(ref sampled);
                     previousHeld = physicalHeld;
                     received = sampled;
                     QueuePlayerTwoFixedEdges(sampled.Pressed, sampled.Released);
@@ -756,10 +772,22 @@ namespace Coophead
                 var released = InputButtons.None;
                 while (transport.TryReceive(sourceTick, out delivered))
                 {
+                    if (delivered.GoopyTransitionId != 0 &&
+                        (delivered.GoopyTransitionId != currentSceneEpoch ||
+                        sceneTransitionActive || !(Level.Current is SlimeLevel)))
+                        continue;
                     if (delivered.InputSessionNonce != 0 &&
                         delivered.InputSessionNonce != lastRemoteInputSessionNonce)
                         ResetRemoteInputEpoch(delivered.InputSessionNonce);
-                    AcceptRemoteGuestLoadout(delivered);
+                    if (IsHost)
+                        delivered.FilterMenuControls(menuOpen, ref heldDuringMenu);
+                    if (IsHost && !menuOpen && delivered.GoopyTransitionId != 0)
+                    {
+                        GoopyCombatSync.Receive(delivered);
+                        goopyMovement.Offer(delivered);
+                    }
+                    else
+                        goopyMovement.Reset();
                     if (delivered.PlayerTwoSuperRequestSequence != 0 &&
                         (!hasRemotePlayerTwoSuperRequestSequence ||
                         IsNewerTick(delivered.PlayerTwoSuperRequestSequence,
@@ -768,14 +796,17 @@ namespace Coophead
                         lastRemotePlayerTwoSuperRequestSequence =
                             delivered.PlayerTwoSuperRequestSequence;
                         hasRemotePlayerTwoSuperRequestSequence = true;
-                        hostPendingPlayerTwoSuperRequests.Enqueue(
-                            new PlayerTwoSuperRequest(
-                                delivered.PlayerTwoSuperRequestSequence));
-                        // La secuencia permanece en frames posteriores, así el
-                        // host recupera el tap aunque el paquete del borde se pierda.
-                        Plugin.Log.LogMessage("[InputSync] Solicitud fiable de " +
-                            "EX/Super P2 recibida (#" +
-                            delivered.PlayerTwoSuperRequestSequence + ").");
+                        // Recordar también las solicitudes descartadas durante la
+                        // pausa para que una retransmisión no las active al cerrar.
+                        if (!menuOpen && !IsGameplayInputLocked())
+                        {
+                            hostPendingPlayerTwoSuperRequests.Enqueue(
+                                new PlayerTwoSuperRequest(
+                                    delivered.PlayerTwoSuperRequestSequence));
+                            Plugin.Log.LogMessage("[InputSync] Solicitud fiable de " +
+                                "EX/Super P2 recibida (#" +
+                                delivered.PlayerTwoSuperRequestSequence + ").");
+                        }
                     }
                     // En una sesión host, el pulso fiable de EX/Super sale sólo
                     // de la cola causal anterior. El borde UDP no puede adelantar
@@ -870,6 +901,13 @@ namespace Coophead
 
             playerTwoFixedPressed = playerTwoPendingPressed;
             playerTwoFixedReleased = playerTwoPendingReleased;
+            fixedGoopyInput = default(InputFrame);
+            if (IsHostSession && !gameplayInputLocked && !remoteInputNeutralizedForStall &&
+                received.GoopyTransitionId != 0 && received.GoopyTransitionId == currentSceneEpoch)
+                fixedGoopyInput = goopyMovement.Consume(received,
+                    ref playerTwoFixedPressed, ref playerTwoFixedReleased);
+            else
+                goopyMovement.Reset();
             localPlayerTwoSuperDispatchedForFixed = 0;
             playerTwoConfirmedSuperDispatchedForFixed = 0;
             if (IsClientSession || IsHostSession)
@@ -1009,10 +1047,7 @@ namespace Coophead
                 ResetSessionHoldState(false);
             }
             if (enabled && IsClient)
-            {
                 CaptureOriginalClientContext();
-                TryCaptureLocalGuestLoadout();
-            }
             Plugin.Log.LogMessage("Remote Input Lab " + (Enabled ? "ACTIVADO" : "DESACTIVADO") +
                 (Enabled ? " (" + transport.Description + ")." : "."));
         }
@@ -1349,8 +1384,7 @@ namespace Coophead
 
         private static void EnsurePlayerTwoPresent()
         {
-            if (!Enabled || !transport.IsConnected ||
-                (IsHost && !hasRemoteGuestLoadout))
+            if (!IsConnected)
                 return;
 
             RecoverLateSpawnedMapPlayer();
@@ -2448,23 +2482,10 @@ namespace Coophead
             {
                 var data = PlayerData.Data;
                 var hasActiveSave = data != null && PlayerData.inGame;
-                var playerOneLoadout = default(PlayerLoadoutSnapshot);
-                var playerTwoLoadout = default(PlayerLoadoutSnapshot);
-                if (hasActiveSave)
-                {
-                    if (data.Loadouts == null || data.Loadouts.playerOne == null ||
-                        data.Loadouts.playerTwo == null)
-                        throw new System.InvalidOperationException(
-                            "El save activo no contiene loadouts.");
-                    playerOneLoadout = CaptureLoadout(data.Loadouts.playerOne);
-                    playerTwoLoadout = hostPlayerTwoLoadoutOverlay != null ?
-                        CaptureLoadout(hostPlayerTwoLoadoutOverlay) :
-                        CaptureLoadout(data.Loadouts.playerTwo);
-                    if (!IsValidLoadout(playerOneLoadout) ||
-                        !IsValidLoadout(playerTwoLoadout))
-                        throw new System.InvalidOperationException(
-                            "El save activo contiene un loadout desconocido.");
-                }
+                // El formato del contexto conserva los campos de equipamiento.
+                // Para esta prueba su valor sale de la sesión, no de ningún save.
+                var loadout = hasActiveSave ? BasicSessionLoadout :
+                    default(PlayerLoadoutSnapshot);
                 var context = new SessionContext
                 {
                     SaveSlot = (byte)UnityEngine.Mathf.Clamp(PlayerData.CurrentSaveFileIndex, 0, 2),
@@ -2481,10 +2502,8 @@ namespace Coophead
                     CurrentMap = hasActiveSave ? (int)data.CurrentMap : -1,
                     CurrentLevel = Level.Current == null ? -1 : (int)Level.Current.CurrentLevel,
                     LoadTransitionId = LevelLoadGate.TransitionId,
-                    GuestLoadoutRevision = hasRemoteGuestLoadout ?
-                        remoteGuestLoadoutRevision : 0,
-                    PlayerOneLoadout = playerOneLoadout,
-                    PlayerTwoLoadout = playerTwoLoadout,
+                    PlayerOneLoadout = loadout,
+                    PlayerTwoLoadout = loadout,
                 };
 
                 if (!force && hasLastSentContext && ContextEquals(context, lastSentContext) &&
@@ -2498,8 +2517,7 @@ namespace Coophead
                     " map=" + context.CurrentMap + " level=" + context.CurrentLevel +
                     " transition=" + context.LoadTransitionId +
                     " suspended=" + context.SessionSuspended + " resume=" +
-                    context.ResumeSeconds + " loadoutGuest=" +
-                    context.GuestLoadoutRevision);
+                    context.ResumeSeconds);
             }
             catch (System.Exception ex)
             {
@@ -2521,8 +2539,6 @@ namespace Coophead
             SessionContext context;
             while (transport.TryReceiveContext(out context))
             {
-                if (!hasLocalGuestLoadout)
-                    TryCaptureLocalGuestLoadout();
                 Plugin.Log.LogMessage("[SessionSync] Contexto recibido #" + context.Sequence +
                     ": slot=" + context.SaveSlot + " mugman=" + context.PlayerOneIsMugman +
                     " difficulty=" + context.Difficulty + " map=" + context.CurrentMap +
@@ -2546,8 +2562,6 @@ namespace Coophead
                     var firstSessionContext = !hasRemoteContext;
                     CaptureClientSlotState(context.SaveSlot);
                     var data = PlayerData.GetDataForSlot(context.SaveSlot);
-                    if (!ApplyClientSessionLoadouts(context))
-                        continue;
                     PlayerData.CurrentSaveFileIndex = context.SaveSlot;
                     PlayerManager.player1IsMugman = context.PlayerOneIsMugman;
                     data.isPlayer1Mugman = context.PlayerOneIsMugman;
@@ -2734,231 +2748,42 @@ namespace Coophead
                 left.PlayerTwoLoadout.SameAs(right.PlayerTwoLoadout);
         }
 
-        private static void TryCaptureLocalGuestLoadout()
-        {
-            if (!IsClient || hasLocalGuestLoadout)
-                return;
-
-            try
-            {
-                var slot = originalClientContextCaptured ?
-                    originalClientSaveSlot : PlayerData.CurrentSaveFileIndex;
-                slot = Mathf.Clamp(slot, 0, 2);
-                var data = PlayerData.GetDataForSlot(slot);
-                var source = data == null || data.Loadouts == null ? null :
-                    data.Loadouts.playerOne;
-                if (source == null)
-                    return;
-
-                var snapshot = CaptureLoadout(source);
-                if (!IsValidLoadout(snapshot))
-                    return;
-
-                localGuestLoadout = snapshot;
-                localGuestLoadoutRevision = 1;
-                hasLocalGuestLoadout = true;
-                Plugin.Log.LogMessage("[LoadoutSync] El invitado ofrece su " +
-                    "equipamiento local P1 como P2 (slot local=" +
-                    (slot + 1) + ", arma=" + snapshot.PrimaryWeapon +
-                    ", charm=" + snapshot.Charm + ").");
-            }
-            catch (System.Exception ex)
-            {
-                Plugin.Log.LogDebug("[LoadoutSync] El equipamiento local aún " +
-                    "no está disponible: " + ex.Message);
-            }
-        }
-
-        private static void AttachLocalGuestLoadout(ref InputFrame frame)
-        {
-            if (!hasLocalGuestLoadout)
-                return;
-            frame.GuestLoadoutRevision = localGuestLoadoutRevision;
-            frame.GuestLoadout = localGuestLoadout;
-        }
-
-        private static void AcceptRemoteGuestLoadout(InputFrame frame)
-        {
-            if (!IsHost || frame.GuestLoadoutRevision == 0 ||
-                !IsValidLoadout(frame.GuestLoadout))
-                return;
-
-            if (hasRemoteGuestLoadout)
-            {
-                if (frame.GuestLoadoutRevision == remoteGuestLoadoutRevision)
-                    return;
-                if (!IsNewerTick(frame.GuestLoadoutRevision,
-                    remoteGuestLoadoutRevision))
-                    return;
-            }
-            else if (remoteGuestLoadoutRevision != 0)
-            {
-                if (frame.GuestLoadoutRevision == remoteGuestLoadoutRevision)
-                {
-                    // Una época nueva vuelve a confirmar el snapshot negociado,
-                    // pero no debe reemplazar el mismo objeto: Cuphead puede haber
-                    // ajustado ahí el super de Chalice o cambios hechos en sesión.
-                    hasRemoteGuestLoadout = true;
-                    if (!frame.GuestLoadout.SameAs(remoteGuestLoadout))
-                    {
-                        remoteGuestLoadout = frame.GuestLoadout;
-                        UpdateLoadoutOverlay(ref hostPlayerTwoLoadoutOverlay,
-                            remoteGuestLoadout);
-                    }
-                    Plugin.Log.LogMessage("[LoadoutSync] El invitado revalidó " +
-                        "el equipamiento P2 para la nueva época de input.");
-                    CaptureAndSendContext(true);
-                    return;
-                }
-                if (!IsNewerTick(frame.GuestLoadoutRevision,
-                    remoteGuestLoadoutRevision))
-                    return;
-            }
-
-            remoteGuestLoadout = frame.GuestLoadout;
-            remoteGuestLoadoutRevision = frame.GuestLoadoutRevision;
-            hasRemoteGuestLoadout = true;
-            UpdateLoadoutOverlay(ref hostPlayerTwoLoadoutOverlay,
-                remoteGuestLoadout);
-            Plugin.Log.LogMessage("[LoadoutSync] El host aceptó el equipamiento " +
-                "del invitado para P2 (revisión=" +
-                remoteGuestLoadoutRevision + ", arma=" +
-                remoteGuestLoadout.PrimaryWeapon + ", charm=" +
-                remoteGuestLoadout.Charm + ").");
-            CaptureAndSendContext(true);
-        }
-
-        private static PlayerLoadoutSnapshot CaptureLoadout(
-            PlayerData.PlayerLoadouts.PlayerLoadout loadout)
-        {
-            var flags = PlayerLoadoutFlags.None;
-            if (loadout.HasEquippedSecondaryRegularWeapon)
-                flags |= PlayerLoadoutFlags.HasEquippedSecondaryRegularWeapon;
-            if (loadout.HasEquippedSecondarySHMUPWeapon)
-                flags |= PlayerLoadoutFlags.HasEquippedSecondaryShmupWeapon;
-            if (loadout.MustNotifySwitchRegularWeapon)
-                flags |= PlayerLoadoutFlags.MustNotifySwitchRegularWeapon;
-            if (loadout.MustNotifySwitchSHMUPWeapon)
-                flags |= PlayerLoadoutFlags.MustNotifySwitchShmupWeapon;
-            return new PlayerLoadoutSnapshot
-            {
-                PrimaryWeapon = (int)loadout.primaryWeapon,
-                SecondaryWeapon = (int)loadout.secondaryWeapon,
-                Super = (int)loadout.super,
-                Charm = (int)loadout.charm,
-                Flags = flags,
-            };
-        }
-
-        private static bool IsValidLoadout(PlayerLoadoutSnapshot loadout)
-        {
-            return System.Enum.IsDefined(typeof(Weapon), loadout.PrimaryWeapon) &&
-                (Weapon)loadout.PrimaryWeapon != Weapon.None &&
-                System.Enum.IsDefined(typeof(Weapon), loadout.SecondaryWeapon) &&
-                System.Enum.IsDefined(typeof(Super), loadout.Super) &&
-                System.Enum.IsDefined(typeof(Charm), loadout.Charm) &&
-                (loadout.Flags & ~(PlayerLoadoutFlags.
-                    HasEquippedSecondaryRegularWeapon |
-                    PlayerLoadoutFlags.HasEquippedSecondaryShmupWeapon |
-                    PlayerLoadoutFlags.MustNotifySwitchRegularWeapon |
-                    PlayerLoadoutFlags.MustNotifySwitchShmupWeapon)) == 0;
-        }
-
-        private static void UpdateLoadoutOverlay(
-            ref PlayerData.PlayerLoadouts.PlayerLoadout overlay,
-            PlayerLoadoutSnapshot snapshot)
-        {
-            if (overlay == null)
-                overlay = new PlayerData.PlayerLoadouts.PlayerLoadout();
-            overlay.primaryWeapon = (Weapon)snapshot.PrimaryWeapon;
-            overlay.secondaryWeapon = (Weapon)snapshot.SecondaryWeapon;
-            overlay.super = (Super)snapshot.Super;
-            overlay.charm = (Charm)snapshot.Charm;
-            overlay.HasEquippedSecondaryRegularWeapon =
-                (snapshot.Flags & PlayerLoadoutFlags.
-                    HasEquippedSecondaryRegularWeapon) != 0;
-            overlay.HasEquippedSecondarySHMUPWeapon =
-                (snapshot.Flags & PlayerLoadoutFlags.
-                    HasEquippedSecondaryShmupWeapon) != 0;
-            overlay.MustNotifySwitchRegularWeapon =
-                (snapshot.Flags & PlayerLoadoutFlags.
-                    MustNotifySwitchRegularWeapon) != 0;
-            overlay.MustNotifySwitchSHMUPWeapon =
-                (snapshot.Flags & PlayerLoadoutFlags.
-                    MustNotifySwitchShmupWeapon) != 0;
-        }
-
-        private static bool ApplyClientSessionLoadouts(SessionContext context)
-        {
-            if (!IsValidLoadout(context.PlayerOneLoadout) ||
-                !IsValidLoadout(context.PlayerTwoLoadout))
-            {
-                Plugin.Log.LogWarning("[LoadoutSync] El contexto contenía un " +
-                    "equipamiento desconocido; no se aplicará.");
-                return false;
-            }
-
-            UpdateLoadoutOverlay(ref clientPlayerOneLoadoutOverlay,
-                context.PlayerOneLoadout);
-            UpdateLoadoutOverlay(ref clientPlayerTwoLoadoutOverlay,
-                context.PlayerTwoLoadout);
-            hasClientPlayerOneLoadoutOverlay = true;
-            hasClientPlayerTwoLoadoutOverlay = true;
-            return true;
-        }
-
         internal static bool TryGetSessionLoadout(PlayerId player,
             out PlayerData.PlayerLoadouts.PlayerLoadout loadout)
         {
             loadout = null;
-            if (!Enabled)
+            if (!UsesBasicSessionLoadout)
                 return false;
-            if (IsHost && player == PlayerId.PlayerTwo &&
-                hostPlayerTwoLoadoutOverlay != null)
-            {
-                loadout = hostPlayerTwoLoadoutOverlay;
-                return true;
-            }
-            if (!IsClient)
-                return false;
-            if (player == PlayerId.PlayerOne &&
-                hasClientPlayerOneLoadoutOverlay &&
-                clientPlayerOneLoadoutOverlay != null)
-            {
-                loadout = clientPlayerOneLoadoutOverlay;
-                return true;
-            }
-            if (player == PlayerId.PlayerTwo &&
-                hasClientPlayerTwoLoadoutOverlay &&
-                clientPlayerTwoLoadoutOverlay != null)
-            {
-                loadout = clientPlayerTwoLoadoutOverlay;
-                return true;
-            }
-            return false;
-        }
 
-        private static void ResetRemoteGuestLoadout(bool discardOverlay)
-        {
-            hasRemoteGuestLoadout = false;
-            if (discardOverlay)
-            {
-                remoteGuestLoadout = default(PlayerLoadoutSnapshot);
-                remoteGuestLoadoutRevision = 0;
-                hostPlayerTwoLoadoutOverlay = null;
-            }
+            if (player == PlayerId.PlayerOne)
+                loadout = sessionPlayerOneLoadout;
+            else if (player == PlayerId.PlayerTwo)
+                loadout = sessionPlayerTwoLoadout;
+            return loadout != null;
         }
 
         private static void ResetSessionLoadouts()
         {
-            localGuestLoadout = default(PlayerLoadoutSnapshot);
-            localGuestLoadoutRevision = 0;
-            hasLocalGuestLoadout = false;
-            ResetRemoteGuestLoadout(true);
-            clientPlayerOneLoadoutOverlay = null;
-            clientPlayerTwoLoadoutOverlay = null;
-            hasClientPlayerOneLoadoutOverlay = false;
-            hasClientPlayerTwoLoadoutOverlay = false;
+            sessionPlayerOneLoadout = null;
+            sessionPlayerTwoLoadout = null;
+            if (!UsesBasicSessionLoadout)
+                return;
+
+            sessionPlayerOneLoadout = CreateBasicSessionLoadout();
+            sessionPlayerTwoLoadout = CreateBasicSessionLoadout();
+            Plugin.Log.LogMessage("[LoadoutSync] Equipamiento de prueba P1/P2: " +
+                "Lanzaguisantes, sin arma secundaria, súper equipado ni amuleto.");
+        }
+
+        private static PlayerData.PlayerLoadouts.PlayerLoadout CreateBasicSessionLoadout()
+        {
+            return new PlayerData.PlayerLoadouts.PlayerLoadout
+            {
+                primaryWeapon = (Weapon)BasicSessionLoadout.PrimaryWeapon,
+                secondaryWeapon = (Weapon)BasicSessionLoadout.SecondaryWeapon,
+                super = (Super)BasicSessionLoadout.Super,
+                charm = (Charm)BasicSessionLoadout.Charm,
+            };
         }
 
         private static void CaptureAndSendPlayerState()
@@ -2997,6 +2822,7 @@ namespace Coophead
             }
             if (state.PresentMask != 0)
             {
+                GoopyCombatSync.Stamp(ref state);
                 transport.SendPlayerState(state);
                 if (!playerStateSentReported)
                 {
@@ -3028,7 +2854,7 @@ namespace Coophead
             {
                 var sampled = new InputFrame { Tick = sourceTick };
                 MergeConfiguredPlayer(PlayerId.PlayerOne, ref sampled);
-                if (IsGameplayInputLocked())
+                if (IsGameplayInputLocked() || PauseManager.state == PauseManager.State.Paused)
                 {
                     previousHostPlayerOneHeld = sampled.Held;
                     hostPlayerOneInput = new InputFrame { Tick = sourceTick };
@@ -3104,7 +2930,8 @@ namespace Coophead
             {
                 if (motor.Dashing)
                     motionFlags |= PlayerMotionFlags.Dashing;
-                if (motor.IsHit)
+                if (motor.IsHit && (state.DeadMask & mask) == 0 &&
+                    (motionFlags & PlayerMotionFlags.Reviving) == 0)
                     motionFlags |= PlayerMotionFlags.Hit;
                 if (motor.IsUsingSuperOrEx)
                     motionFlags |= PlayerMotionFlags.UsingSuperOrEx;
@@ -3114,12 +2941,12 @@ namespace Coophead
             else
             {
                 state.PlayerTwoMotionFlags = motionFlags;
-                if (motor != null)
+                if ((motionFlags & PlayerMotionFlags.Hit) != 0)
                     state.PlayerTwoHitDirection = CaptureHitDirection(motor);
             }
         }
 
-        private static bool IsPlayerReviving(AbstractPlayerController player)
+        internal static bool IsPlayerReviving(AbstractPlayerController player)
         {
             if (player == null || PlayerIsRevivingField == null)
                 return false;
@@ -3174,13 +3001,17 @@ namespace Coophead
             PlayerStateSnapshot state;
             while (transport.TryReceivePlayerState(out state))
             {
+                if (sceneTransitionActive && state.TransitionId != sceneTransitionId)
+                    continue;
+                if (!sceneTransitionActive && Level.Current is SlimeLevel &&
+                    !GoopyLifeSync.AcceptsPlayerState(state, currentSceneEpoch,
+                        SlimeBossSynchronizer.ClientFightEnding))
+                    continue;
                 if (state.StateSessionNonce != 0 &&
                     state.StateSessionNonce != lastRemoteStateSessionNonce)
                     BaselineRemoteStateEpoch(state);
                 if (hasRemotePlayerStateTick &&
                     !IsNewerTick(state.Tick, lastRemotePlayerStateTick))
-                    continue;
-                if (sceneTransitionActive && state.TransitionId != sceneTransitionId)
                     continue;
                 latestRemotePlayerState = state;
                 latestRemotePlayerStateScene = SceneManager.GetActiveScene().name;
@@ -3344,12 +3175,17 @@ namespace Coophead
                         levelPlayerTwoBootstrapCompleted = true;
                         ResetPlayerTwoStallFallback();
                     }
-                    UpdatePlayerTwoStallFallback();
+                    if (Level.Current is SlimeLevel)
+                    {
+                        // El historial de Goopy sustituye al seguimiento de rescate.
+                        ResetPlayerTwoStallFallback();
+                    }
+                    else
+                        UpdatePlayerTwoStallFallback();
                     if (!p2PredictionIsolationReported)
                     {
                         p2PredictionIsolationReported = true;
-                        Plugin.Log.LogInfo("[StateSync] P2 queda bajo predicción local; " +
-                            "el host sólo interviene si detectamos que quedó inmóvil.");
+                        Plugin.Log.LogInfo("[StateSync] P2 queda bajo predicción local.");
                     }
                 }
             }
@@ -3357,6 +3193,9 @@ namespace Coophead
             ReportLoadoutHealthAgreement(latestRemotePlayerState);
             SlimeBossSynchronizer.ApplyAuthoritativePlayerState(
                 latestRemotePlayerState);
+            if (Level.Current is SlimeLevel)
+                maxPlayerTwoRenderError = Mathf.Max(maxPlayerTwoRenderError,
+                    GoopyCombatSync.Reconcile(latestRemotePlayerState, localInputSessionNonce));
         }
 
         private static void ReportLoadoutHealthAgreement(
@@ -3743,6 +3582,7 @@ namespace Coophead
 
         private static void BaselineRemoteStateEpoch(PlayerStateSnapshot state)
         {
+            GoopyCombatSync.Reset();
             remotePlayerStateBuffer.Clear();
             lastBufferedPlayerStateRealtime = 0f;
             lastRemoteStateSessionNonce = state.StateSessionNonce;
@@ -3760,9 +3600,9 @@ namespace Coophead
 
         private static void ResetRemoteInputEpoch(uint nonce)
         {
+            GoopyCombatSync.Reset();
             lastRemoteInputSessionNonce = nonce;
             localStateSessionNonce = CreateInputSessionNonce();
-            ResetRemoteGuestLoadout(false);
             lastRemotePlayerTwoSuperRequestSequence = 0;
             hasRemotePlayerTwoSuperRequestSequence = false;
             ClearPlayerTwoSuperRequestQueues();
@@ -3776,6 +3616,7 @@ namespace Coophead
 
         private static void ResetInputEpochForReconnect()
         {
+            GoopyCombatSync.Reset();
             localInputSessionNonce = CreateInputSessionNonce();
             lastRemoteInputSessionNonce = 0;
             localStateSessionNonce = CreateInputSessionNonce();
@@ -3789,7 +3630,6 @@ namespace Coophead
             lastRemotePlayerTwoSuperActionSequence = 0;
             hasRemotePlayerTwoSuperActionSequence = false;
             remotePlayerTwoSuperDeferralDeadline = 0f;
-            ResetRemoteGuestLoadout(false);
         }
 
         private static bool IsNewerTick(uint candidate, uint current)
@@ -4047,7 +3887,7 @@ namespace Coophead
                 return 0f;
             if (IsClientSession && MapUiSynchronizer.ClientModalVisible)
                 return 0f;
-            return IsGameplayInputLocked() ? 0f : received.GetAxis(actionId);
+            return IsGameplayInputLocked() ? 0f : CurrentPlayerTwoInput.GetAxis(actionId);
         }
 
         public static void ReportRewiredRead()
@@ -4088,7 +3928,7 @@ namespace Coophead
                     playerTwoFixedReleased : received.Released;
                 return (edges & button) != 0;
             }
-            return received.HasHeld(button);
+            return CurrentPlayerTwoInput.HasHeld(button);
         }
 
         private static bool CanConsumeClientMapButton(InputButtons button)
@@ -4247,12 +4087,20 @@ namespace Coophead
             remotePlayerTwoSuperDeferralDeadline = 0f;
         }
 
-        private static void ResetInputEdgeLatches()
+        private static void ResetPlayerTwoEdges()
         {
+            fixedGoopyInput = default(InputFrame);
+            goopyMovement.Reset();
             playerTwoPendingPressed = InputButtons.None;
             playerTwoPendingReleased = InputButtons.None;
             playerTwoFixedPressed = InputButtons.None;
             playerTwoFixedReleased = InputButtons.None;
+        }
+
+        private static void ResetInputEdgeLatches()
+        {
+            heldDuringMenu = InputButtons.None;
+            ResetPlayerTwoEdges();
             remotePlayerOnePendingPressed = InputButtons.None;
             remotePlayerOnePendingReleased = InputButtons.None;
             remotePlayerOneFixedPressed = InputButtons.None;

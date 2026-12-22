@@ -61,6 +61,7 @@ namespace Coophead.Transport
             }
         }
         public int PingMilliseconds { get { return udp == null ? -1 : udp.PingMilliseconds; } private set { } }
+        internal UdpInputTransport DirectTransport { get { return udp; } }
         public int EstimatedPacketLossPercent
         {
             get { return udp == null ? -1 : udp.EstimatedPacketLossPercent; }
@@ -101,7 +102,7 @@ namespace Coophead.Transport
                 signalingStarted = true;
                 endpointJson = "{\"address\":\"" + publicEndpoint.Address + "\",\"port\":" +
                     publicEndpoint.Port + ",\"version\":" + versionToken + "}";
-                asyncStatus = "contactando señalización";
+                asyncStatus = "conectando con el servidor";
                 BeginRequest("POST", signalingUrl + (host ? "/rooms" : "/rooms/" + initialRoomCode),
                     endpointJson, host ? SignalingPhase.Creating : SignalingPhase.Joining);
                 return;
@@ -190,9 +191,9 @@ namespace Coophead.Transport
             if (!string.IsNullOrEmpty(serverError))
                 return "P2P error: " + serverError + ".";
             if (networkError || responseCode <= 0)
-                return "P2P error: No se pudo contactar al servicio de conexión.";
+                return "P2P error: No se pudo conectar con el servidor.";
             if (responseCode >= 400)
-                return "P2P error: El servicio rechazó la solicitud (HTTP " +
+                return "P2P error: El servidor rechazó la solicitud (HTTP " +
                     responseCode + ").";
             return "P2P error: " + (string.IsNullOrEmpty(fallback) ?
                 "No se pudo completar la conexión." : fallback);

@@ -1,6 +1,10 @@
 using Coophead;
 using Coophead.Transport;
 
+PredictionPacketChecks.Run();
+GoopyLatencyChecks.Run();
+GoopyLifeChecks.Run();
+
 var transport = new LoopbackInputTransport(3);
 var sentGuestLoadout = new PlayerLoadoutSnapshot
 {
@@ -112,8 +116,13 @@ Assert(!transport.TryReceiveUiState(out _),
 transport.Dispose();
 
 var encoded = InputFramePacketCodec.Encode(sent);
-Assert(InputFramePacketCodec.ProtocolVersion == 14,
-    "El protocolo de compatibilidad no se actualizó a v14.");
+Assert(InputFramePacketCodec.ProtocolVersion == 15,
+    "El protocolo de compatibilidad no se actualizó a v15.");
+Assert(InputFramePacketCodec.PacketSize == 75 &&
+    LanPlayerStatePacketCodec.PacketSize == 82 && LanBossStatePacketCodec.PacketSize == 58 &&
+    LanUiStatePacketCodec.PacketType == 15 && LanControlPacketCodec.UiStateAck == 16 &&
+    RedundantInputPacketCodec.PacketType == 17,
+    "Cambió el formato de red de la 0.12.14.");
 Assert(encoded.Length == InputFramePacketCodec.PacketSize, "El codec produjo un tamaño inesperado.");
 Assert(InputFramePacketCodec.TryDecode(encoded, out var decoded), "El codec rechazó un paquete válido.");
     Assert(decoded.Tick == sent.Tick && decoded.Horizontal == sent.Horizontal &&
@@ -217,6 +226,36 @@ Assert(LanSessionContextPacketCodec.TryDecode(
     "scene_win quedó esperando un LoadTransitionId que el host no anuncia.");
 Assert(!SceneTransitionPolicy.HasMatchingContext(decodedWinCommand, false, default),
     "scene_win avanzó sin recibir ningún contexto autoritativo.");
+var inputWithoutLoadout = InputFramePacketCodec.Encode(new InputFrame
+{
+    Tick = 11,
+    Held = InputButtons.Shoot,
+});
+Assert(InputFramePacketCodec.TryDecode(inputWithoutLoadout, out var basicInput) &&
+    basicInput.Tick == 11 && basicInput.HasHeld(InputButtons.Shoot) &&
+    basicInput.GuestLoadoutRevision == 0,
+    "La prueba de equipamiento básico exige un anuncio del save invitado.");
+
+var basicLoadout = new PlayerLoadoutSnapshot
+{
+    PrimaryWeapon = 1456773641,
+    SecondaryWeapon = int.MaxValue,
+    Super = int.MaxValue,
+    Charm = int.MaxValue,
+};
+var basicMapContext = LanSessionContextPacketCodec.Encode(new SessionContext
+{
+    Sequence = 2,
+    Flags = 1,
+    LoadTransitionId = 2,
+    PlayerOneLoadout = basicLoadout,
+    PlayerTwoLoadout = basicLoadout,
+});
+Assert(LanSessionContextPacketCodec.TryDecode(basicMapContext, out var basicContext) &&
+    basicContext.HasSave && basicContext.LoadTransitionId == 2 &&
+    basicContext.PlayerOneLoadout.SameAs(basicLoadout) &&
+    basicContext.PlayerTwoLoadout.SameAs(basicLoadout),
+    "El contexto de mapa no transportó el equipo básico de ambos jugadores.");
 
 var goodbyePacket = LanControlPacketCodec.Encode(
     LanControlPacketCodec.Goodbye,
@@ -299,6 +338,7 @@ Assert(maxUiPacket.Length == LanUiStatePacketCodec.MaxPacketSize &&
     LanUiStatePacketCodec.TryDecode(maxUiPacket, out var decodedMaxUi) &&
     decodedMaxUi.SameAs(maxUiState),
     "El codec UI no respetó el datagrama máximo documentado.");
+RedundantInputChecks.Run(maxUiState);
 
 Assert(!LanUiStatePacketCodec.TryDecode(encodedUiState[..^1], out _),
     "El codec UI aceptó un paquete truncado.");
@@ -416,6 +456,7 @@ Assert(FriendlyError("versión incompatible").Contains("versiones distintas",
 var sentBossState = new BossStateSnapshot
 {
     Tick = 901,
+    SampleTimeMs = 654321,
     TransitionId = 77,
     LevelId = 12,
     Flags = BossStateFlags.Active,
@@ -437,6 +478,7 @@ Assert(encodedBossState.Length == LanBossStatePacketCodec.PacketSize,
 Assert(LanBossStatePacketCodec.TryDecode(encodedBossState, out var decodedBossState),
     "El codec de jefe rechazó un paquete válido.");
 Assert(decodedBossState.Tick == sentBossState.Tick &&
+    decodedBossState.SampleTimeMs == sentBossState.SampleTimeMs &&
     decodedBossState.TransitionId == sentBossState.TransitionId &&
     decodedBossState.LevelId == sentBossState.LevelId &&
     decodedBossState.Flags == sentBossState.Flags &&
@@ -485,7 +527,7 @@ Assert(StunPacketCodec.TryReadBindingResponse(stunResponse, stunTransaction, out
     stunEndpoint.Port == expectedPort && stunEndpoint.Address.Equals(new System.Net.IPAddress(expectedAddress)),
     "No se decodificó XOR-MAPPED-ADDRESS de STUN.");
 
-const uint versionToken = 0x000600;
+const uint versionToken = 0x001214;
 var port = 32000 + Environment.ProcessId % 10000;
 using (var host = UdpInputTransport.CreateHost(port, versionToken, System.Net.IPAddress.Loopback))
 using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionToken))
@@ -1070,6 +1112,20 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1", port, versionTok
     Assert(crossEpochState.PlayerOnePressed == InputButtons.None &&
         crossEpochState.PlayerTwoMotionFlags == PlayerMotionFlags.None,
         "El codec mezcló eventos transitorios entre épocas de estado.");
+    crossEpochState.TransitionId = 8;
+    LanPlayerStatePacketCodec.MergeTransientEvents(ref crossEpochState,
+        new PlayerStateSnapshot
+        {
+            StateSessionNonce = crossEpochState.StateSessionNonce,
+            TransitionId = 7,
+            PlayerOnePressed = InputButtons.Super,
+            PlayerOneReleased = InputButtons.Jump,
+            PlayerTwoMotionFlags = PlayerMotionFlags.Hit,
+            PlayerTwoHitDirection = -1,
+        });
+    Assert(crossEpochState.PlayerOnePressed == 0 && crossEpochState.PlayerOneReleased == 0 &&
+        crossEpochState.PlayerTwoMotionFlags == 0 && crossEpochState.PlayerTwoHitDirection == 0,
+        "Se arrastró un golpe o una acción del intento anterior.");
 
     const uint secondStateNonce = 0x44444444;
     host.SendPlayerState(new PlayerStateSnapshot
@@ -1318,6 +1374,32 @@ using (var client = UdpInputTransport.CreateClient("127.0.0.1",
 }
 
 var rejectPort = port + 1;
+// Ambas variantes 0.12.13 envían exactamente este Hello v14. Un Reject v15
+// sería invisible para ellas y las dejaría intentando conectar sin explicación.
+using (var host = UdpInputTransport.CreateHost(rejectPort, versionToken, System.Net.IPAddress.Loopback))
+using (var oldClient = new System.Net.Sockets.UdpClient(
+    new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0)))
+{
+    var target = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, rejectPort);
+    var oldHello = LanControlPacketCodec.Encode(LanControlPacketCodec.Hello, 0x001213);
+    oldHello[4] = 14;
+    oldClient.Send(oldHello, oldHello.Length, target);
+    for (var i = 0; i < 200 && oldClient.Available == 0; i++)
+    {
+        host.Update();
+        Thread.Sleep(2);
+    }
+    Assert(oldClient.Available != 0 && !host.IsConnected && host.Status.Contains("incompatible"),
+        "El host no avisó del rechazo de la 0.12.13.");
+    var answer = oldClient.Receive(ref target);
+    var expected = LanControlPacketCodec.Encode(LanControlPacketCodec.Reject, versionToken);
+    expected[4] = 14;
+    Assert(answer.SequenceEqual(expected) &&
+        !LanControlPacketCodec.TryDecode(oldHello, out _, out _) &&
+        !LanControlPacketCodec.TryDecode(answer, out _, out _) &&
+        !LanControlPacketCodec.TryRejectLegacyHello(answer, versionToken, out _),
+        "La respuesta antigua no es un rechazo aislado del protocolo actual.");
+}
 using (var host = UdpInputTransport.CreateHost(rejectPort, versionToken, System.Net.IPAddress.Loopback))
 using (var incompatibleClient = UdpInputTransport.CreateClient("127.0.0.1", rejectPort, 0x000399))
 {
@@ -1331,7 +1413,7 @@ using (var incompatibleClient = UdpInputTransport.CreateClient("127.0.0.1", reje
     }
     Assert(!host.IsConnected && !incompatibleClient.IsConnected,
         "Se conectaron versiones incompatibles.");
-Assert(host.Status.Contains("incompatible"), "El host no informó el rechazo de versión.");
+    Assert(host.Status.Contains("incompatible"), "El host no informó el rechazo de versión.");
 }
 
 var relayPortListener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);

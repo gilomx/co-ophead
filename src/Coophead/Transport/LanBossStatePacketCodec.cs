@@ -5,7 +5,7 @@ namespace Coophead.Transport
     internal static class LanBossStatePacketCodec
     {
         public const byte PacketType = 12;
-        public const int PacketSize = 54;
+        public const int PacketSize = 58;
 
         public static byte[] Encode(BossStateSnapshot state)
         {
@@ -31,6 +31,7 @@ namespace Coophead.Transport
             WriteFloat(packet, 42, state.ScaleY);
             WriteInt32(packet, 46, state.AnimatorStateHash);
             WriteFloat(packet, 50, state.AnimatorNormalizedTime);
+            WriteUInt32(packet, 54, state.SampleTimeMs);
             return packet;
         }
 
@@ -59,6 +60,7 @@ namespace Coophead.Transport
             state.ScaleY = ReadFloat(packet, 42);
             state.AnimatorStateHash = ReadInt32(packet, 46);
             state.AnimatorNormalizedTime = ReadFloat(packet, 50);
+            state.SampleTimeMs = ReadUInt32(packet, 54);
 
             if (state.Tick == 0 ||
                 (state.Flags & ~(BossStateFlags.Active | BossStateFlags.Defeated)) != 0 ||

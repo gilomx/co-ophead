@@ -297,9 +297,9 @@ namespace Coophead.Transport
 
         private bool TryActivateInputSessionNonce(uint nonce)
         {
-            if (nonce == 0 || nonce == lastInputSessionNonce)
+            if (nonce == lastInputSessionNonce)
                 return true;
-            if (retiredInputSessionNonces.Contains(nonce))
+            if (nonce == 0 || retiredInputSessionNonces.Contains(nonce))
                 return false;
             RetireCurrentInputSessionNonce();
             lastInputSessionNonce = nonce;
@@ -334,9 +334,9 @@ namespace Coophead.Transport
 
         private bool TryActivateStateSessionNonce(uint nonce)
         {
-            if (nonce == 0 || nonce == lastStateSessionNonce)
+            if (nonce == lastStateSessionNonce)
                 return true;
-            if (retiredStateSessionNonces.Contains(nonce))
+            if (nonce == 0 || retiredStateSessionNonces.Contains(nonce))
                 return false;
             RetireCurrentStateSessionNonce();
             lastStateSessionNonce = nonce;

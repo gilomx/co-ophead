@@ -3,12 +3,12 @@ using System.Runtime.InteropServices;
 using Coophead;
 using Coophead.Transport;
 
-const uint VersionToken = 0x001213;
+const uint VersionToken = 0x001214;
 var host = args.Length > 0 ? args[0] : "127.0.0.1";
 var port = args.Length > 1 && int.TryParse(args[1], out var parsedPort) ? parsedPort : 27182;
 
-Console.Title = "Co-ophead LAN Sender 0.12.13";
-Console.WriteLine("Co-ophead LAN Sender 0.12.13");
+Console.Title = "Co-ophead LAN Sender 0.12.14";
+Console.WriteLine("Co-ophead LAN Sender 0.12.14");
 Console.WriteLine($"Destino: {host}:{port}");
 Console.WriteLine("Mantén Cuphead enfocado. F7 cierra este sender.");
 Console.WriteLine();
@@ -28,13 +28,6 @@ uint superRequestSequence = 0;
 var inputSessionNonce = unchecked((uint)Guid.NewGuid().GetHashCode());
 if (inputSessionNonce == 0) inputSessionNonce = 1;
 var superRequestAdvertiseUntil = TimeSpan.Zero;
-var guestLoadout = new PlayerLoadoutSnapshot
-{
-    PrimaryWeapon = 1456773641,
-    SecondaryWeapon = int.MaxValue,
-    Super = int.MaxValue,
-    Charm = int.MaxValue,
-};
 
 while (!KeyDown(VirtualKey.F7))
 {
@@ -101,8 +94,6 @@ while (!KeyDown(VirtualKey.F7))
                 stopwatch.Elapsed <= superRequestAdvertiseUntil ?
                     superRequestSequence : 0,
             InputSessionNonce = inputSessionNonce,
-            GuestLoadoutRevision = 1,
-            GuestLoadout = guestLoadout,
         });
         previousHeld = held;
     }

@@ -1,12 +1,12 @@
 # Prueba LAN de entradas
 
 Esta fase comprueba transporte de entradas y carga de escenas entre dos equipos.
-Todavía no sincroniza enemigos, física ni progreso. El host ejecuta la partida y el
+Goopy cuenta con sincronización específica. El host ejecuta la partida y el
 cliente sigue sus cambios de mapa y nivel mediante el cargador interno de Cuphead.
 
 Ambos equipos necesitan la misma versión de Cuphead, BepInEx 5 y `Coophead.dll`.
-Antes de aceptar entradas, intercambian versión de mod/protocolo. Una combinación
-incompatible se rechaza y queda registrada claramente en ambos logs.
+Antes de aceptar entradas, intercambian versión de mod/protocolo. El host 0.12.14 usa el protocolo 15 y responde a las dos variantes 0.12.13
+con un aviso de incompatibilidad que esas versiones pueden leer.
 
 ## Host
 
@@ -50,19 +50,18 @@ en el cliente. El host no necesita compartir los mismos bindings: recibe `salto`
 nivel, el cliente carga la misma escena localmente.
 
 Co-ophead también envía un contexto fiable con el slot seleccionado, personaje
-principal, dificultad, mapa, nivel y los loadouts aceptados de ambos jugadores. El
-invitado anuncia primero su Player One local para usarlo como Player Two; el host no
-habilita el inicio hasta recibir arma primaria/secundaria, súper y amuleto. El sender
-lo imprime como `contexto #N`. Un cliente Cuphead aplica slot, personaje, dificultad
-y overlays temporales de equipamiento. Usa el identificador de nivel para cargar
-mediante `SceneLoader`, pero no guarda esos overlays ni escribe progreso local. Antes
+principal, dificultad, mapa y nivel. En la 0.12.14 los dos jugadores usan equipamiento
+básico temporal y el host puede iniciar cuando se establece la conexión. El sender
+imprime el contexto como `contexto #N`. Un cliente Cuphead aplica el slot, personaje y
+dificultad del host. Usa el identificador de nivel para cargar mediante `SceneLoader`.
+El cliente mantiene el equipamiento en memoria y protege el progreso local. Antes
 de usar un slot conserva su JSON completo en memoria, bloquea las tres rutas nativas de
 guardado y restaura ese JSON al cerrar la sesión.
 El host refresca el contexto cada cinco segundos para que un cliente reconectado lo
 reciba; el sender oculta refrescos idénticos y solo imprime cambios reales.
 Además, el host envía snapshots de posición, vida actual/máxima, muerte y revive de ambos jugadores
-en cada actualización de red. En el mapa, el invitado congela su física local y representa
-a los dos jugadores desde un buffer corto de estado autoritativo del host. En combate,
+en cada actualización de red. En el mapa, Player One se representa desde el estado del host y Player Two
+responde localmente con correcciones de posición al detenerse. En combate,
 Player One usa ese buffer para suavizar el movimiento remoto y Player Two conserva
 predicción local mientras recibe controles. La revive remota reutiliza una sola vez la
 transición nativa del fantasma.
@@ -85,9 +84,9 @@ hay una cuenta regresiva visible.
 
 - No hay cifrado, autenticación, lobby ni NAT traversal.
 - Debe usarse solo en una LAN de confianza.
-- Cada paquete contiene un frame; el estado mantenido del siguiente paquete repara
-  liberaciones perdidas. Hay una estimación de pérdida basada en saltos de tick, pero
-  todavía no existe un jitter buffer adaptativo.
+- Durante Goopy cada envío UDP puede incluir el control actual y los dos anteriores.
+  Los paquetes fuera de combate conservan una muestra. La estimación de pérdida
+  cuenta los saltos de tick antes de recuperar controles.
 - El puerto no debe exponerse directamente a Internet.
 - Hay ping periódico y timeout de quince segundos para tolerar cargas de escena. Un
   microcorte entra en espera; una desconexión voluntaria se distingue y se resuelve de
