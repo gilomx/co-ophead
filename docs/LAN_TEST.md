@@ -50,12 +50,11 @@ en el cliente. El host no necesita compartir los mismos bindings: recibe `salto`
 nivel, el cliente carga la misma escena localmente.
 
 Co-ophead también envía un contexto fiable con el slot seleccionado, personaje
-principal, dificultad, mapa, nivel y los loadouts aceptados de ambos jugadores. El
-invitado anuncia primero su Player One local para usarlo como Player Two; el host no
-habilita el inicio hasta recibir arma primaria/secundaria, súper y amuleto. El sender
-lo imprime como `contexto #N`. Un cliente Cuphead aplica slot, personaje, dificultad
-y overlays temporales de equipamiento. Usa el identificador de nivel para cargar
-mediante `SceneLoader`, pero no guarda esos overlays ni escribe progreso local. Antes
+principal, dificultad, mapa y nivel. En la 0.12.13 los dos jugadores usan equipamiento
+básico temporal y el host puede iniciar cuando se establece la conexión. El sender
+imprime el contexto como `contexto #N`. Un cliente Cuphead aplica el slot, personaje y
+dificultad del host. Usa el identificador de nivel para cargar mediante `SceneLoader`.
+El cliente mantiene el equipamiento en memoria y protege el progreso local. Antes
 de usar un slot conserva su JSON completo en memoria, bloquea las tres rutas nativas de
 guardado y restaura ese JSON al cerrar la sesión.
 El host refresca el contexto cada cinco segundos para que un cliente reconectado lo
@@ -85,9 +84,9 @@ hay una cuenta regresiva visible.
 
 - No hay cifrado, autenticación, lobby ni NAT traversal.
 - Debe usarse solo en una LAN de confianza.
-- Cada paquete contiene un frame; el estado mantenido del siguiente paquete repara
-  liberaciones perdidas. Hay una estimación de pérdida basada en saltos de tick, pero
-  todavía no existe un jitter buffer adaptativo.
+- Durante Goopy cada envío UDP puede incluir el control actual y los dos anteriores.
+  Los paquetes fuera de combate conservan una muestra. La estimación de pérdida
+  cuenta los saltos de tick antes de recuperar controles.
 - El puerto no debe exponerse directamente a Internet.
 - Hay ping periódico y timeout de quince segundos para tolerar cargas de escena. Un
   microcorte entra en espera; una desconexión voluntaria se distingue y se resuelve de

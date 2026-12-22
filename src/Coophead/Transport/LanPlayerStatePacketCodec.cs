@@ -5,7 +5,7 @@ namespace Coophead.Transport
     internal static class LanPlayerStatePacketCodec
     {
         public const byte PacketType = 11;
-        public const int PacketSize = 74;
+        public const int PacketSize = 82;
         private const InputButtons AllInputButtons =
             (InputButtons)((1u << 15) - 1u);
 
@@ -41,6 +41,8 @@ namespace Coophead.Transport
             WriteUInt32(packet, 68, state.StateSessionNonce);
             packet[72] = state.PlayerOneHealthMax;
             packet[73] = state.PlayerTwoHealthMax;
+            WriteUInt32(packet, 74, state.PlayerTwoAppliedInputTick);
+            WriteUInt32(packet, 78, state.PlayerTwoInputSessionNonce);
             return packet;
         }
 
@@ -77,7 +79,11 @@ namespace Coophead.Transport
             state.StateSessionNonce = ReadUInt32(packet, 68);
             state.PlayerOneHealthMax = packet[72];
             state.PlayerTwoHealthMax = packet[73];
+            state.PlayerTwoAppliedInputTick = ReadUInt32(packet, 74);
+            state.PlayerTwoInputSessionNonce = ReadUInt32(packet, 78);
             return state.Tick != 0 && (state.PresentMask & ~3) == 0 &&
+                (state.PlayerTwoAppliedInputTick == 0) ==
+                    (state.PlayerTwoInputSessionNonce == 0) &&
                 (state.DeadMask & ~3) == 0 &&
                 (state.Flags & ~PlayerStateFlags.GameplayStarted) == 0 &&
                 (state.PlayerOneMotionFlags & ~(PlayerMotionFlags.Dashing |

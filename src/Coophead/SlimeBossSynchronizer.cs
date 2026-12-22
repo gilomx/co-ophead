@@ -19,8 +19,7 @@ namespace Coophead
         private const float MaxExtrapolationDistance = 32f;
         private const float ActorEmergencySnapDistance = 160f;
         private const float ActorFollowSpeed = 30f;
-        private const float PlayerImpactFollowSpeed = 30f;
-        private const float PlayerImpactSnapDistance = 30f;
+        private const float PlayerImpactFollowSpeed = 14f;
 
         private static readonly System.Reflection.FieldInfo PropertiesField =
             AccessTools.Field(typeof(SlimeLevel), "properties");
@@ -94,11 +93,13 @@ namespace Coophead
         private static AuthoritativePlayerLifeState playerOneLifeState;
         private static AuthoritativePlayerLifeState playerTwoLifeState;
         private static bool applyingAuthoritativePlayerDamage;
+        private static PlayerDeathEffect confirmedReviveGhost;
         private static bool applyingAuthoritativeBossEvent;
         private static bool bossDefeatEffectsApplied;
         private static bool bossHealthBaselineApplied;
         private static byte lastAppliedActors;
         private static bool playerTwoImpactReconciliationActive;
+        internal static bool ReconcilingImpact => playerTwoImpactReconciliationActive;
 
         internal static bool ShouldSuppressClientSimulation
         {
@@ -113,6 +114,12 @@ namespace Coophead
         internal static bool ApplyingAuthoritativeBossEvent =>
             applyingAuthoritativeBossEvent;
 
+        internal static bool AllowGhostRevive(PlayerDeathEffect ghost)
+        {
+            return !ShouldSuppressClientSimulation ||
+                ReferenceEquals(ghost, confirmedReviveGhost);
+        }
+
         internal static bool ShouldSuppressLocalPlayerDamage
         {
             get
@@ -124,6 +131,7 @@ namespace Coophead
 
         internal static void Reset()
         {
+            GoopyCombatSync.Reset();
             latest = default(BossStateSnapshot);
             hasLatest = false;
             lastTick = 0;
@@ -141,6 +149,7 @@ namespace Coophead
             playerOneLifeState = AuthoritativePlayerLifeState.Unknown;
             playerTwoLifeState = AuthoritativePlayerLifeState.Unknown;
             applyingAuthoritativePlayerDamage = false;
+            confirmedReviveGhost = null;
             applyingAuthoritativeBossEvent = false;
             bossDefeatEffectsApplied = false;
             bossHealthBaselineApplied = false;
@@ -189,6 +198,7 @@ namespace Coophead
             transport.SendBossState(new BossStateSnapshot
             {
                 Tick = tick,
+                SampleTimeMs = (uint)(Time.realtimeSinceStartup * 1000f),
                 TransitionId = transitionId,
                 LevelId = (int)Levels.Slime,
                 Flags = flags,
@@ -244,19 +254,23 @@ namespace Coophead
                     PrimaryActor(latest.ActiveActor) ==
                         PrimaryActor(state.ActiveActor))
                 {
-                    var elapsed = now - latestReceivedRealtime;
+                    // Un lote UDP puede contener dos posiciones separadas por
+                    // varios pasos físicos. La velocidad usa el reloj del host.
+                    var elapsed = unchecked((int)(state.SampleTimeMs - latest.SampleTimeMs)) * 0.001f;
                     if (elapsed >= MinVelocitySampleSeconds &&
-                        elapsed <= VelocityStallSeconds)
+                        elapsed <= VelocityStallSeconds && now - latestReceivedRealtime <= VelocityStallSeconds)
                     {
                         var measuredVelocity = new Vector2(
                             (state.X - latest.X) / elapsed,
                             (state.Y - latest.Y) / elapsed);
                         measuredVelocity = Vector2.ClampMagnitude(
                             measuredVelocity, MaxInferredSpeed);
-                        inferredVelocity = Vector2.Lerp(inferredVelocity,
-                            measuredVelocity, VelocityFilterWeight);
+                        inferredVelocity = Vector2.Dot(inferredVelocity, measuredVelocity) < 0f ||
+                            measuredVelocity.sqrMagnitude < 1f ? measuredVelocity :
+                            Vector2.Lerp(inferredVelocity, measuredVelocity, VelocityFilterWeight);
                     }
-                    else
+                    else if (elapsed < 0f || elapsed > VelocityStallSeconds ||
+                        now - latestReceivedRealtime > VelocityStallSeconds)
                         inferredVelocity = Vector2.zero;
                 }
                 else
@@ -616,7 +630,7 @@ namespace Coophead
                 (player.IsDead || IsPlayerReviving(player) ||
                     FindPlayerDeathEffect(id, out _, out _) != null))
             {
-                BeginAuthoritativeRevive(player, mask, targetHealth,
+                BeginAuthoritativeRevive(player, targetHealth,
                     authoritativeX, authoritativeY);
             }
             else if (player.stats.Health != targetHealth)
@@ -647,13 +661,14 @@ namespace Coophead
                 return false;
 
             var currentHealth = player.stats.Health;
-            var damageApplied = lifeState !=
-                AuthoritativePlayerLifeState.Reviving &&
-                targetHealth < currentHealth;
+            var damageApplied = GoopyLifeSync.ShouldApplyDamage(
+                previousLifeState, lifeState, currentHealth, targetHealth);
             if (damageApplied)
             {
-                AlignPlayerToAuthority(player, authoritativeX,
-                    authoritativeY, true);
+                if (id == PlayerId.PlayerTwo)
+                    GoopyCombatSync.ResetPrediction();
+                if (id != PlayerId.PlayerTwo || lifeState == AuthoritativePlayerLifeState.Dead)
+                    AlignPlayerToAuthority(player, authoritativeX, authoritativeY, true);
                 var hits = currentHealth - targetHealth;
                 for (var i = 0; i < hits && player.stats.Health > 0; i++)
                 {
@@ -680,12 +695,15 @@ namespace Coophead
                     }
                 }
                 SetPlayerHitDirection(player, authoritativeHitDirection);
-                if (lifeState != AuthoritativePlayerLifeState.Dead &&
-                    player.stats.Health != targetHealth)
-                    player.stats.SetHealth(targetHealth);
                 Plugin.Log.LogMessage("[BossSync] Golpe de Goopy confirmado " +
                     "para " + id + " (HP=" + targetHealth + ").");
             }
+
+            if (GoopyLifeSync.ShouldBeginRevive(previousLifeState, lifeState) &&
+                (previousLifeState == AuthoritativePlayerLifeState.Dead ||
+                player.IsDead || IsPlayerReviving(player) ||
+                FindPlayerDeathEffect(id, out _, out _) != null))
+                BeginAuthoritativeRevive(player, targetHealth, authoritativeX, authoritativeY);
 
             if (lifeState == AuthoritativePlayerLifeState.Dead)
             {
@@ -695,38 +713,22 @@ namespace Coophead
             }
             else if (lifeState == AuthoritativePlayerLifeState.Reviving)
             {
-                if (previousLifeState == AuthoritativePlayerLifeState.Dead ||
-                    (previousLifeState !=
-                        AuthoritativePlayerLifeState.Reviving &&
-                    (player.IsDead || IsPlayerReviving(player) ||
-                        FindPlayerDeathEffect(id, out _, out _) != null)))
-                {
-                    BeginAuthoritativeRevive(player, mask, targetHealth,
-                        authoritativeX, authoritativeY);
-                }
-                else if (targetHealth > 0 &&
-                    player.stats.Health != targetHealth)
-                {
+                if (targetHealth > 0 && player.stats.Health != targetHealth)
                     player.stats.SetHealth(targetHealth);
-                }
             }
             else
             {
-                if (previousLifeState == AuthoritativePlayerLifeState.Dead)
-                {
-                    // Si se perdió el snapshot Reviving, todavía recorremos una
-                    // sola vez el ghost local antes de adoptar Alive.
-                    BeginAuthoritativeRevive(player, mask, targetHealth,
-                        authoritativeX, authoritativeY);
-                }
-                if (targetHealth > player.stats.Health)
+                if (targetHealth != player.stats.Health)
                     player.stats.SetHealth(targetHealth);
                 if (previousLifeState ==
                         AuthoritativePlayerLifeState.Reviving ||
                     previousLifeState == AuthoritativePlayerLifeState.Dead)
                 {
-                    AlignPlayerToAuthority(player, authoritativeX,
-                        authoritativeY, true);
+                    // OnRevive todavía puede estar esperando el último cuadro
+                    // de animación. Dejar que reactive al jugador en su posición.
+                    if (!IsPlayerReviving(player) && player.gameObject.activeSelf)
+                        AlignPlayerToAuthority(player, authoritativeX,
+                            authoritativeY, true);
                     authoritativeDeathAppliedMask = (byte)
                         (authoritativeDeathAppliedMask & ~mask);
                     Plugin.Log.LogInfo("[BossSync] " + id +
@@ -743,8 +745,7 @@ namespace Coophead
         private static void ApplyPlayerTwoImpactReconciliation(
             PlayerStateSnapshot state, bool damageApplied)
         {
-            if ((state.PresentMask & 2) == 0 ||
-                (state.DeadMask & 2) != 0)
+            if (!GoopyLifeSync.CanReconcileImpact(state))
             {
                 playerTwoImpactReconciliationActive = false;
                 return;
@@ -768,32 +769,30 @@ namespace Coophead
             if (hostIsHit)
             {
                 AlignPlayerToAuthority(player, state.PlayerTwoX,
-                    state.PlayerTwoY, damageApplied);
+                    state.PlayerTwoY, false);
                 SetPlayerHitDirection(player,
                     state.PlayerTwoHitDirection);
                 return;
             }
 
             AlignPlayerToAuthority(player, state.PlayerTwoX,
-                state.PlayerTwoY, true);
+                state.PlayerTwoY, false);
             ResetPlayerHitState(player);
             playerTwoImpactReconciliationActive = false;
-            Plugin.Log.LogInfo("[BossSync] P2 cerró el golpe en la " +
-                "posición confirmada por el host.");
+            GoopyCombatSync.ResetPrediction();
+            Plugin.Log.LogInfo("[BossSync] P2 terminó el retroceso con ajuste gradual.");
         }
 
-        private static void AlignPlayerToAuthority(
+        internal static void AlignPlayerToAuthority(
             AbstractPlayerController player, float x, float y, bool exact)
         {
             if (player == null)
                 return;
             var current = player.transform.position;
             var target = new Vector3(x, y, current.z);
-            var distance = Vector2.Distance(current, target);
-            var corrected = exact || distance > PlayerImpactSnapDistance ?
-                target : Vector3.Lerp(current, target,
-                    Mathf.Clamp01(Time.unscaledDeltaTime *
-                        PlayerImpactFollowSpeed));
+            var dt = Mathf.Min(Time.deltaTime, 1f / 30f);
+            var corrected = exact ? target : Vector3.MoveTowards(current,
+                Vector3.Lerp(current, target, dt * PlayerImpactFollowSpeed), 720f * dt);
             player.transform.position = corrected;
 
             var levelPlayer = player as LevelPlayerController;
@@ -865,7 +864,7 @@ namespace Coophead
             bool ghostExiting;
             int ghostMatches;
             var existingGhost = FindPlayerDeathEffect(player.id,
-                out ghostExiting, out ghostMatches);
+                out ghostExiting, out ghostMatches, true);
             if (existingGhost != null)
             {
                 authoritativeDeathAppliedMask |= mask;
@@ -894,7 +893,7 @@ namespace Coophead
 
         private static void BeginAuthoritativeRevive(
             AbstractPlayerController player,
-            byte mask, byte targetHealth, float x, float y)
+            byte targetHealth, float x, float y)
         {
             if (player == null || player.stats == null)
                 return;
@@ -902,17 +901,11 @@ namespace Coophead
             bool ghostExiting;
             int ghostMatches;
             var ghost = FindPlayerDeathEffect(player.id, out ghostExiting,
-                out ghostMatches);
+                out ghostMatches, true);
             try
             {
                 if (ghost != null)
                 {
-                    if (ghostMatches > 1)
-                    {
-                        Plugin.Log.LogWarning("[BossSync] Se encontraron " +
-                            ghostMatches + " ghosts para " + player.id +
-                            "; sólo se accionará uno para evitar revives duplicadas.");
-                    }
                     if (ghostExiting)
                     {
                         Plugin.Log.LogInfo("[BossSync] Revive de " + player.id +
@@ -921,7 +914,12 @@ namespace Coophead
                     }
                     else if (DeathEffectParryMethod != null)
                     {
-                        DeathEffectParryMethod.Invoke(ghost, null);
+                        // El juego lee la posición del fantasma al empezar y al
+                        // terminar. También sirve si salió del área visible.
+                        ghost.transform.position = new Vector3(x, y, ghost.transform.position.z);
+                        confirmedReviveGhost = ghost;
+                        try { DeathEffectParryMethod.Invoke(ghost, null); }
+                        finally { confirmedReviveGhost = null; }
                         Plugin.Log.LogMessage("[BossSync] Revive de " + player.id +
                             " inició el pipeline nativo del ghost.");
                     }
@@ -983,7 +981,7 @@ namespace Coophead
         }
 
         private static PlayerDeathEffect FindPlayerDeathEffect(PlayerId id,
-            out bool exiting, out int matches)
+            out bool exiting, out int matches, bool removeDuplicates = false)
         {
             exiting = false;
             matches = 0;
@@ -997,15 +995,33 @@ namespace Coophead
                 for (var i = 0; i < effects.Length; i++)
                 {
                     var effect = effects[i];
-                    if (effect == null ||
+                    if (effect == null || effect.gameObject.scene != SceneManager.GetActiveScene() ||
                         (PlayerId)DeathEffectPlayerIdField.GetValue(effect) != id)
                         continue;
                     matches++;
-                    if (first != null)
+                    var leaving = DeathEffectExitingField != null &&
+                        (bool)DeathEffectExitingField.GetValue(effect);
+                    if (first == null)
+                    {
+                        first = effect;
+                        exiting = leaving;
                         continue;
-                    first = effect;
-                    if (DeathEffectExitingField != null)
-                        exiting = (bool)DeathEffectExitingField.GetValue(effect);
+                    }
+                    // Conservar el que ya notificó OnPreRevive. Desactivar el
+                    // duplicado de inmediato, antes del Destroy al final del cuadro.
+                    var keepCurrent = leaving && !exiting;
+                    var duplicate = keepCurrent ? first : effect;
+                    if (keepCurrent)
+                    {
+                        first = effect;
+                        exiting = true;
+                    }
+                    if (removeDuplicates && ShouldSuppressClientSimulation)
+                    {
+                        duplicate.gameObject.SetActive(false);
+                        UnityEngine.Object.Destroy(duplicate.gameObject);
+                        Plugin.Log.LogWarning("[BossSync] Alma duplicada retirada para " + id + ".");
+                    }
                 }
             }
             catch (System.Exception ex)
@@ -1132,12 +1148,5 @@ namespace Coophead
                 unchecked((int)(candidate - current)) > 0;
         }
 
-        private enum AuthoritativePlayerLifeState : byte
-        {
-            Unknown,
-            Alive,
-            Dead,
-            Reviving,
-        }
     }
 }

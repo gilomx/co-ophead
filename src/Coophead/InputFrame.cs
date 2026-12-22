@@ -63,6 +63,11 @@ namespace Coophead
 
     internal struct InputFrame
     {
+        public const byte PredictedDashing = 1 << 0;
+        public const byte PredictedHit = 1 << 1;
+        public const byte PredictedDeadOrReviving = 1 << 2;
+        public const byte PredictedUsingSuper = 1 << 3;
+
         public uint Tick;
         public sbyte Horizontal;
         public sbyte Vertical;
@@ -72,13 +77,20 @@ namespace Coophead
         // pierda el datagrama exacto que contenía el borde Pressed.
         public uint PlayerTwoSuperRequestSequence;
         public uint InputSessionNonce;
-        // El invitado repite su selección hasta que el host la reciba. La época
-        // de input distingue una revisión reutilizada después de reconectar.
+        // Con el equipo básico temporal, la revisión del invitado es 0.
         public uint GuestLoadoutRevision;
         public PlayerLoadoutSnapshot GuestLoadout;
         public InputButtons Held;
         public InputButtons Pressed;
         public InputButtons Released;
+        // Posición de P2 antes de aplicar este control. Cero en la transición
+        // indica que no hay muestra de Goopy para este tick.
+        public uint GoopyTransitionId;
+        // Tiempo relativo del emisor. Sólo se comparan diferencias de este reloj.
+        public uint GoopyTimeMs;
+        public float PredictedX;
+        public float PredictedY;
+        public byte PredictedMotion;
 
         public float GetAxis(int actionId)
         {

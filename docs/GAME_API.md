@@ -118,19 +118,43 @@ Cuphead escribiría a disco y lo restaura con `FromJsonOverwrite` al salir. Así
 se descartan muertes, monedas, parries y posiciones simuladas por el invitado.
 `player1IsMugman` basta para garantizar personajes distintos: Player Two usa
 automáticamente el opuesto.
-Desde `0.12.10`, el invitado anuncia el `PlayerLoadout` de su Player One local para
-usarlo como Player Two. El host devuelve en `SessionContext` los loadouts aceptados
-de ambos jugadores. Un postfix de `PlayerLoadouts.GetPlayerLoadout(PlayerId)` entrega
-objetos overlay mantenidos en memoria: `PlayerStatsManager.LevelInit`, HUD y weapon
-managers reciben arma primaria/secundaria, súper y amuleto iguales sin escribirlos
-en el save. La escena coordinada espera un contexto con el mismo `LoadTransitionId`
-antes de crear a los jugadores.
+La prueba `0.12.13` crea un `PlayerLoadout` básico por jugador en cada equipo al
+activar la sesión de red. Un postfix de `PlayerLoadouts.GetPlayerLoadout(PlayerId)`
+entrega esos objetos temporales a `PlayerStatsManager.LevelInit`, el HUD y los gestores
+de armas. El host rellena los campos de equipamiento de `SessionContext` con los
+mismos valores fijos. La escena coordinada espera un contexto con el mismo
+`LoadTransitionId` antes de crear a los jugadores.
 
-El protocolo todavía no transmite todo el inventario ni el progreso. En particular,
-la bomba secundaria de avión consulta `PlayerData.IsUnlocked`, y reliquia maldita,
-Djimmi y algunos efectos DLC dependen de datos adicionales. El selector explícito de
-save del invitado también queda pendiente; por ahora se captura su slot local activo
-al pulsar **UNIRSE**.
+Las operaciones de equipar y desequipar de la tarjeta y el cambio a la bomba de avión
+quedan desactivados durante la sesión de red. El EX del arma y las habilidades
+inherentes del avión siguen disponibles. El laboratorio local conserva el
+equipamiento del save.
+
+## Compensación de latencia en Goopy
+
+En el protocolo 14, el postfix de `LevelPlayerMotor.FixedUpdate` asocia el control
+de P2 con su posición al terminar el paso. El host devuelve el tick y la sesión
+del control aplicado. El invitado compara con el historial de esa transición y
+aplica gradualmente la diferencia conservando el desplazamiento posterior.
+El historial se descarta en golpes, muerte, cambio de escena y reconexión.
+
+Los métodos `OnCollisionPlayer` de `SlimeLevelSlime` y `SlimeLevelTombstone`
+identifican el origen del daño en `PlayerDamageReceiver.TakeDamage`. Con RTT de
+80 ms o más, el host puede aplazar un contacto válido de P2 medio RTT, con un
+máximo de 160 ms más 12 ms de margen y el siguiente cuadro. Compara las cajas
+del impacto con el movimiento que simuló y con las muestras fechadas del invitado.
+Si falta evidencia, persiste el contacto o el jugador atraviesa al jefe con un
+dash básico, se llama al receptor nativo. La revisión es aproximada y sólo cubre
+ese contacto. El host sigue calculando vida, posición, fases y colisiones.
+
+## Reanimación en Goopy
+
+En la 0.12.13 el invitado espera la confirmación del host antes de iniciar la
+salida del alma. El mod intercepta `PlayerDeathEffect.OnParrySwitch` y
+`ReviveOutOfFrame` en el invitado. La confirmación activa el fantasma una vez
+en la posición recibida y deja que Cuphead complete la animación. Los mensajes
+repetidos de muerte no vuelven a aplicar daño. El retroceso del golpe mortal se
+descarta durante la reanimación para conservar el rebote de `OnRevive`.
 
 ## Repetir la inspección
 

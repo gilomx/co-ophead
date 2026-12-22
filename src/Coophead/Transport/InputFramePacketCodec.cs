@@ -4,9 +4,13 @@ namespace Coophead.Transport
 {
     internal static class InputFramePacketCodec
     {
-        public const byte ProtocolVersion = 13;
+        public const byte ProtocolVersion = 14;
         public const byte InputPacketType = 1;
-        public const int PacketSize = 58;
+        public const int PacketSize = 75;
+        private const float MaxGoopyCoordinate = 8192f;
+        private const byte AllPredictedMotion = InputFrame.PredictedDashing |
+            InputFrame.PredictedHit | InputFrame.PredictedDeadOrReviving |
+            InputFrame.PredictedUsingSuper;
         private const PlayerLoadoutFlags AllLoadoutFlags =
             PlayerLoadoutFlags.HasEquippedSecondaryRegularWeapon |
             PlayerLoadoutFlags.HasEquippedSecondaryShmupWeapon |
@@ -38,6 +42,13 @@ namespace Coophead.Transport
             WriteInt32(packet, 49, frame.GuestLoadout.Super);
             WriteInt32(packet, 53, frame.GuestLoadout.Charm);
             packet[57] = (byte)frame.GuestLoadout.Flags;
+            WriteUInt32(packet, 58, frame.GoopyTransitionId);
+            if (frame.PredictedX != 0f)
+                Buffer.BlockCopy(BitConverter.GetBytes(frame.PredictedX), 0, packet, 62, 4);
+            if (frame.PredictedY != 0f)
+                Buffer.BlockCopy(BitConverter.GetBytes(frame.PredictedY), 0, packet, 66, 4);
+            packet[70] = frame.PredictedMotion;
+            WriteUInt32(packet, 71, frame.GoopyTimeMs);
             return packet;
         }
 
@@ -67,7 +78,14 @@ namespace Coophead.Transport
             frame.GuestLoadout.Super = ReadInt32(packet, 49);
             frame.GuestLoadout.Charm = ReadInt32(packet, 53);
             frame.GuestLoadout.Flags = (PlayerLoadoutFlags)packet[57];
+            frame.GoopyTransitionId = ReadUInt32(packet, 58);
+            frame.PredictedX = BitConverter.ToSingle(packet, 62);
+            frame.PredictedY = BitConverter.ToSingle(packet, 66);
+            frame.PredictedMotion = packet[70];
+            frame.GoopyTimeMs = ReadUInt32(packet, 71);
 
+            if (!ValidPrediction(frame))
+                return false;
             if (frame.GuestLoadoutRevision == 0)
                 return true;
             return (frame.GuestLoadout.Flags & ~AllLoadoutFlags) == 0 &&
@@ -75,6 +93,19 @@ namespace Coophead.Transport
                 frame.GuestLoadout.SecondaryWeapon != 0 &&
                 frame.GuestLoadout.Super != 0 &&
                 frame.GuestLoadout.Charm != 0;
+        }
+
+        private static bool ValidPrediction(InputFrame frame)
+        {
+            if (frame.GoopyTransitionId == 0)
+                return frame.GoopyTimeMs == 0 && frame.PredictedMotion == 0 && frame.PredictedX == 0f &&
+                    frame.PredictedY == 0f;
+
+            // Las comparaciones con límites positivos también excluyen NaN e infinitos.
+            return frame.Tick != 0 && frame.InputSessionNonce != 0 &&
+                (frame.PredictedMotion & ~AllPredictedMotion) == 0 &&
+                Math.Abs(frame.PredictedX) <= MaxGoopyCoordinate &&
+                Math.Abs(frame.PredictedY) <= MaxGoopyCoordinate;
         }
 
         private static void WriteInt32(byte[] buffer, int offset, int value)

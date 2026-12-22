@@ -4,9 +4,16 @@ Experimento de multijugador cooperativo nativo para **Cuphead en Windows/Steam**
 En lugar de transmitir video como Steam Remote Play, cada equipo ejecuta su propia
 copia del juego y el mod intercambia entradas y una cantidad pequeña de estado.
 
-## Descargar la prueba 0.12.10
+## Descargar la prueba 0.12.13
 
-**[Descargar Co-ophead 0.12.10 para Windows x64](https://github.com/gilomx/co-ophead/raw/refs/heads/main/releases/Coophead-0.12.10-Windows-x64-PRUEBA-NORMAL.zip)**
+**[Descargar Co-ophead 0.12.13 para Windows x64](releases/Coophead-0.12.13-Windows-x64-PRUEBA-NORMAL.zip)**
+
+Esta prueba se centra en la reanimación durante Goopy con ping alto. El invitado
+espera la confirmación del host para revivir y descarta avisos repetidos de la misma
+muerte para evitar una segunda alma. Conserva el movimiento que
+todavía viaja al host. El host puede revisar una esquiva antes de descontar vida y
+recuperar controles de dos paquetes UDP consecutivos perdidos. Ambos jugadores deben
+usar la 0.12.13. Consulta la [prueba recomendada](docs/PENDING_TESTS.md).
 
 Es un paquete universal: el host y el invitado instalan exactamente el mismo ZIP.
 Ya incluye BepInEx 5.4.23.4, Co-ophead y la configuración P2P; no requiere VPN,
@@ -56,7 +63,7 @@ procedimiento y los resultados esperados están en
 
 ## Estado
 
-La compilación de desarrollo y el ZIP universal de prueba actuales son `0.12.10`.
+La compilación de desarrollo y el ZIP universal de prueba actuales son `0.12.13`.
 Esta versión añade **CO-OPHEAD** al primer menú con la misma tipografía y composición del frontend,
 permite copiar el código de sala, muestra el reloj de arena original durante la
 conexión y separa correctamente Player One/Player Two en el invitado. También muestra
@@ -65,12 +72,10 @@ pausa ambos juegos si uno deja de enviar frames, con reanudación coordinada en 
 segundos. La prueba vuelve al comportamiento normal de Cuphead: al perder el foco el
 juego deja de ejecutarse en segundo plano y no se aplica ningún filtro experimental.
 
-El invitado anuncia el equipamiento de su Player One local y el host lo usa como
-loadout temporal de Player Two: arma primaria/secundaria, súper, amuleto y vida
-máxima coinciden en ambas PCs. El host también transmite su propio loadout al
-invitado. Estos overlays no modifican los objetos del save y desaparecen al cerrar
-la sesión. El lobby no habilita **EMPEZAR** hasta recibir el equipamiento del
-invitado, y cada carga coordinada espera el contexto de la misma transición.
+Durante esta prueba ambos jugadores usan Lanzaguisantes, sin arma secundaria,
+súper equipado ni amuleto. El equipo de prueba vive en memoria. **EMPEZAR** queda
+disponible en cuanto se establece la conexión, y cada carga coordinada espera
+el contexto de la misma transición.
 
 La entrada a niveles y el movimiento del mapa pertenecen ahora al host. El invitado
 envía acciones, pero representa a ambos personajes desde un buffer corto de snapshots;
@@ -106,10 +111,7 @@ progreso local mientras está conectado: Co-ophead bloquea las rutas nativas de 
 y restaura al salir una copia en memoria de cada slot prestado. Cuphead asigna
 automáticamente al segundo jugador el personaje opuesto al primero, evitando personajes
 duplicados.
-Como todavía no existe un selector de save para el invitado, `0.12.10` toma el
-loadout de Player One del slot local que Cuphead tenga activo al pulsar **UNIRSE**
-(normalmente el primer slot) y lo presta temporalmente a Player Two. El catálogo,
-las victorias y el mapa continúan siendo los del save autoritativo del host.
+Los desbloqueos, las victorias y el mapa siguen bajo la autoridad del save del host.
 En este MVP todavía no se copia el contenido completo del save. El host decide
 movimiento, colisiones y entrada a niveles, pero el invitado aún puede ver elementos
 del mapa distintos si su progreso local no coincide. La copia temporal del progreso
@@ -127,12 +129,12 @@ En esta máquina Cuphead está en
 `Directory.Build.props` y editarla.
 
 Para probar manualmente, copia `src/Coophead/bin/Debug/net35/Coophead.dll` a
-`Cuphead/BepInEx/plugins/Coophead/`, inicia el juego y busca `Co-ophead 0.12.10
+`Cuphead/BepInEx/plugins/Coophead/`, inicia el juego y busca `Co-ophead 0.12.13
 cargado` en `BepInEx/LogOutput.log`.
 
 ### Remote Input Lab
 
-La versión de desarrollo `0.12.10` puede crear y controlar localmente a Player Two sin un segundo
+La versión de desarrollo `0.12.13` puede crear y controlar localmente a Player Two sin un segundo
 mando. Pulsa `F8` desde el título y después entra normalmente a una partida guardada.
 Cuphead creará a ambos jugadores al cargar el mapa:
 

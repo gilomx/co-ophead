@@ -65,14 +65,67 @@ namespace Coophead.Patches
         }
     }
 
+    // El parry local puede adelantarse al estado de vida enviado por el host.
+    // En Goopy sólo el fantasma confirmado puede iniciar su animación de salida.
+    // El evento de fin de animación sigue perteneciendo a Cuphead.
+    [HarmonyPatch]
+    internal static class GoopyGhostRevivePatch
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(PlayerDeathEffect), "OnParrySwitch");
+            yield return AccessTools.Method(typeof(PlayerDeathEffect), "ReviveOutOfFrame");
+        }
+
+        private static bool Prefix(PlayerDeathEffect __instance)
+        {
+            return SlimeBossSynchronizer.AllowGhostRevive(__instance);
+        }
+    }
+
     // El contacto que ve el invitado puede llevar hasta un RTT de diferencia. Sólo
     // se reproduce el golpe cuando aparece en el snapshot autoritativo del host.
     [HarmonyPatch(typeof(PlayerDamageReceiver), "TakeDamage")]
     internal static class SlimePlayerDamageReceiverPatch
     {
-        private static bool Prefix()
+        private static bool Prefix(PlayerDamageReceiver __instance, DamageDealer.DamageInfo __0)
         {
-            return !SlimeBossSynchronizer.ShouldSuppressLocalPlayerDamage;
+            return !SlimeBossSynchronizer.ShouldSuppressLocalPlayerDamage &&
+                !GoopyCombatSync.DeferContact(GoopyCollisionScope.Source, __instance, __0);
+        }
+    }
+
+    // DamageInfo no contiene el atacante. La llamada síncrona desde estos dos
+    // métodos identifica sólo el daño por contacto del jefe y de su lápida.
+    [HarmonyPatch]
+    internal static class GoopyCollisionScope
+    {
+        internal static UnityEngine.Component Source;
+
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(SlimeLevelSlime), "OnCollisionPlayer");
+            yield return AccessTools.Method(typeof(SlimeLevelTombstone), "OnCollisionPlayer");
+        }
+
+        private static void Prefix(UnityEngine.Component __instance, out UnityEngine.Component __state)
+        {
+            __state = Source;
+            Source = __instance;
+        }
+
+        private static void Finalizer(UnityEngine.Component __state)
+        {
+            Source = __state;
+        }
+    }
+
+    [HarmonyPatch(typeof(LevelPlayerMotor), "FixedUpdate")]
+    internal static class GoopyPlayerMotorPatch
+    {
+        private static void Postfix(LevelPlayerMotor __instance)
+        {
+            GoopyCombatSync.MotorCompleted(__instance);
         }
     }
 }

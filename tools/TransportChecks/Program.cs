@@ -1,6 +1,11 @@
 using Coophead;
 using Coophead.Transport;
 
+PredictionPacketChecks.Run();
+RedundantInputChecks.Run();
+GoopyLatencyChecks.Run();
+GoopyLifeChecks.Run();
+
 var transport = new LoopbackInputTransport(3);
 var sentGuestLoadout = new PlayerLoadoutSnapshot
 {
@@ -69,8 +74,8 @@ Assert(transport.TryReceive(24, out var second) && second.Tick == 21, "No se ent
 transport.Dispose();
 
 var encoded = InputFramePacketCodec.Encode(sent);
-Assert(InputFramePacketCodec.ProtocolVersion == 13,
-    "El protocolo de compatibilidad no se actualizó a v13.");
+Assert(InputFramePacketCodec.ProtocolVersion == 14,
+    "El protocolo de compatibilidad no se actualizó a v14.");
 Assert(encoded.Length == InputFramePacketCodec.PacketSize, "El codec produjo un tamaño inesperado.");
 Assert(InputFramePacketCodec.TryDecode(encoded, out var decoded), "El codec rechazó un paquete válido.");
     Assert(decoded.Tick == sent.Tick && decoded.Horizontal == sent.Horizontal &&
@@ -97,6 +102,37 @@ Assert(!InputFramePacketCodec.TryDecode(
     "El codec aceptó un InputFrame truncado.");
 encoded[4]++;
 Assert(!InputFramePacketCodec.TryDecode(encoded, out _), "El codec aceptó otro protocolo.");
+
+var inputWithoutLoadout = InputFramePacketCodec.Encode(new InputFrame
+{
+    Tick = 11,
+    Held = InputButtons.Shoot,
+});
+Assert(InputFramePacketCodec.TryDecode(inputWithoutLoadout, out var basicInput) &&
+    basicInput.Tick == 11 && basicInput.HasHeld(InputButtons.Shoot) &&
+    basicInput.GuestLoadoutRevision == 0,
+    "La prueba de equipamiento básico exige un anuncio del save invitado.");
+
+var basicLoadout = new PlayerLoadoutSnapshot
+{
+    PrimaryWeapon = 1456773641,
+    SecondaryWeapon = int.MaxValue,
+    Super = int.MaxValue,
+    Charm = int.MaxValue,
+};
+var basicMapContext = LanSessionContextPacketCodec.Encode(new SessionContext
+{
+    Sequence = 2,
+    Flags = 1,
+    LoadTransitionId = 2,
+    PlayerOneLoadout = basicLoadout,
+    PlayerTwoLoadout = basicLoadout,
+});
+Assert(LanSessionContextPacketCodec.TryDecode(basicMapContext, out var basicContext) &&
+    basicContext.HasSave && basicContext.LoadTransitionId == 2 &&
+    basicContext.PlayerOneLoadout.SameAs(basicLoadout) &&
+    basicContext.PlayerTwoLoadout.SameAs(basicLoadout),
+    "El contexto de mapa no transportó el equipo básico de ambos jugadores.");
 
 var goodbyePacket = LanControlPacketCodec.Encode(
     LanControlPacketCodec.Goodbye,
@@ -148,6 +184,7 @@ Assert(FriendlyError("versión incompatible").Contains("versiones distintas",
 var sentBossState = new BossStateSnapshot
 {
     Tick = 901,
+    SampleTimeMs = 654321,
     TransitionId = 77,
     LevelId = 12,
     Flags = BossStateFlags.Active,
@@ -169,6 +206,7 @@ Assert(encodedBossState.Length == LanBossStatePacketCodec.PacketSize,
 Assert(LanBossStatePacketCodec.TryDecode(encodedBossState, out var decodedBossState),
     "El codec de jefe rechazó un paquete válido.");
 Assert(decodedBossState.Tick == sentBossState.Tick &&
+    decodedBossState.SampleTimeMs == sentBossState.SampleTimeMs &&
     decodedBossState.TransitionId == sentBossState.TransitionId &&
     decodedBossState.LevelId == sentBossState.LevelId &&
     decodedBossState.Flags == sentBossState.Flags &&

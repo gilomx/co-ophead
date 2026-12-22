@@ -13,6 +13,7 @@ namespace Coophead.Transport
     internal struct BossStateSnapshot
     {
         public uint Tick;
+        public uint SampleTimeMs;
         public uint TransitionId;
         public int LevelId;
         public BossStateFlags Flags;
