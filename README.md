@@ -8,6 +8,11 @@ copia del juego y el mod intercambia entradas y una cantidad pequeña de estado.
 
 **[Descargar Co-ophead 0.12.13 para Windows x64](releases/Coophead-0.12.13-Windows-x64-PRUEBA-NORMAL.zip)**
 
+**Prueba de Brasil.** Usen `PRUEBA-NORMAL` en ambas PCs. El ZIP `PRUEBA-GOOPY`
+de `main` también dice 0.12.13, pero es incompatible. La
+[guía de integración de main y Brasil](docs/INTEGRACION_MAIN_BRASIL.md)
+detalla cómo combinar ambas ramas y qué falta probar.
+
 Esta prueba se centra en la reanimación durante Goopy con ping alto. El invitado
 espera la confirmación del host para revivir y descarta avisos repetidos de la misma
 muerte para evitar una segunda alma. Conserva el movimiento que
